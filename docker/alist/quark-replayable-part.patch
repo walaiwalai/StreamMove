@@ -1,0 +1,13 @@
+--- a/drivers/quark_uc/util.go
++++ b/drivers/quark_uc/util.go
+@@ -153,0 +154,7 @@
++	partData, err := io.ReadAll(bytes)
++	if err != nil {
++		return "", err
++	}
++	if len(partData) == 0 {
++		return "", fmt.Errorf("refusing to upload empty part %d", partNumber)
++	}
+@@ -166 +173 @@
+-		}).SetBody(bytes).Put(u)
++		}).SetBody(partData).Put(u)

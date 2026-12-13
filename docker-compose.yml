@@ -2,7 +2,9 @@ version: '3.3'
 
 services:
   alist:
-    image: 'xhofe/alist:v3.45.1'
+    image: 'stream-alist:3.45.1-quark-replay1'
+    build:
+      context: ./docker/alist
     container_name: alist
     volumes:
       - "/etc/alist:/opt/alist/data"
