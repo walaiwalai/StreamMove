@@ -67,13 +67,13 @@ final class OpenListCopyTask {
      */
     private String runningProgress(UploadPlatformEnum platform) {
         if (platform == UploadPlatformEnum.QUARK_PAN) {
-            if (progress <= 50) {
+            double fraction = quarkFraction();
+            if (fraction <= 0) {
                 return "stage=preparing confirmedParts=0% taskProgress=" + percent(progress);
             }
-            if (progress >= 97.5) {
+            if (fraction >= 1) {
                 return "stage=finalizing";
             }
-            double fraction = (progress - 50) / 47.5;
             return "stage=uploading confirmedParts=" + percent(fraction * 100)
                     + " confirmedBytes=" + Math.round(totalBytes * fraction);
         }
@@ -84,6 +84,25 @@ final class OpenListCopyTask {
             return "stage=preparing taskProgress=0%";
         }
         return "stage=uploading taskProgress=" + percent(progress);
+    }
+
+    /** 夸克任务的 50% 到 97.5% 对应分片上传阶段。 */
+    private double quarkFraction() {
+        return (progress - 50) / 47.5;
+    }
+
+    /** 仅在连续两次采样都处于上传阶段时，按实际间隔计算分片确认速度。 */
+    String speed(UploadPlatformEnum platform, OpenListCopyTask previous, long elapsedNanos) {
+        if (platform != UploadPlatformEnum.QUARK_PAN || previous == null || elapsedNanos <= 0) {
+            return "";
+        }
+        if (state != 1 || previous.state != 1 || totalBytes <= 0 || !totalBytes.equals(previous.totalBytes)
+                || previous.quarkFraction() <= 0 || quarkFraction() >= 1 || progress < previous.progress) {
+            return "";
+        }
+        long bytes = Math.round(totalBytes * quarkFraction()) - Math.round(previous.totalBytes * previous.quarkFraction());
+        double seconds = elapsedNanos / 1_000_000_000.0;
+        return String.format(Locale.ROOT, " speed=%.1fM/s", bytes / (1024.0 * 1024) / seconds);
     }
 
     /** 最后一小段仍可能未确认，向下截断避免提前显示 100%。 */

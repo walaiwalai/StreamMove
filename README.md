@@ -229,9 +229,9 @@ FFmpeg 与两个 OCR 消费线程之间的背压，避免长录像占用无限�
 
 #### 查看上传进度
 
-在运行日志中搜索 `OpenList upload`，或按原有鉴权方式请求 `POST /api/sys/statusInfo`。每个文件单独提交，约每 10 秒查询一次任务。状态接口只显示进行中的投稿，结束后查日志。
+在运行日志中搜索 `OpenList upload` 查看实时进度。每个文件单独提交，约每 10 秒查询一次任务。`POST /api/sys/statusInfo` 的上传列表只显示当前投稿平台和录像目录。
 
-- 夸克的 `preparing` 包含计算哈希。进入 `uploading` 后，`confirmedBytes` 和 `confirmedParts` 是依据当前版本本地源的驱动进度换算的已确认分片字节和占比。
+- 夸克的 `preparing` 包含计算哈希。进入 `uploading` 后，`confirmedBytes` 和 `confirmedParts` 是依据当前版本本地源的驱动进度换算的已确认分片字节和占比。连续两次采样都在上传时，`speed=5.5M/s` 表示这段时间平均每秒确认 5.5 MiB。期间没有新分片确认会显示 `0.0M/s`，重试或进度回退时不显示速度。
 - 百度的 `taskProgress` 是驱动上报的本轮分片与提交步骤进度，不能推算已上传字节。排队、重试、收尾和刷新核验单独标明阶段。
 - 任务成功后强制刷新网盘目录，同名文件大小与本地一致才记录 `stage=verified progress=100%`。已存在的同名同大小文件可复用，同名异大小文件不覆盖。该检查不比对文件哈希。
 - 升级网关时核对[复制接口](https://openlistteam.github.io/docs/guide/api/fs.html)、[任务接口](https://openlistteam.github.io/docs/guide/api/task.html)、[夸克进度](https://github.com/OpenListTeam/OpenList/blob/v4.2.10/drivers/quark_uc/driver.go)和[百度进度](https://github.com/OpenListTeam/OpenList/blob/v4.2.10/drivers/baidu_netdisk/driver.go)，用临时文件复核任务名称、状态码和进度口径。

@@ -7,7 +7,6 @@ import com.google.common.collect.ImmutableMap;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.LocalCacheManager;
-import com.sh.config.manager.StatusManager;
 import com.sh.config.utils.OkHttpClientUtil;
 import com.sh.engine.constant.UploadPlatformEnum;
 import com.sh.engine.service.NetDiskCopyService;
@@ -25,8 +24,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Instant;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -58,8 +57,6 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     private String videoSavePath;
     @Resource
     private LocalCacheManager localCacheManager;
-    @Resource
-    private StatusManager statusManager;
 
     @Override
     public boolean checkBasePathExist(UploadPlatformEnum platform) {
@@ -82,7 +79,6 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
         String relative = "/" + root.relativize(file.getParent()).toString().replace(File.separatorChar, '/');
         String destination = destinationDirectory(platform, targetFile);
         String name = targetFile.getName();
-        statusManager.updateUploadProgress(targetFile.getParent(), "file=" + name + " stage=checking");
         request("fs/mkdir", ImmutableMap.of("path", destination));
         String taskId = findActiveTask(relative + "/" + name, destination, platform);
         if (taskId != null || !remoteFileMatches(destination, name, size)) {
@@ -95,10 +91,7 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
                         "OpenList file missing after copy, task=" + taskId + ", file=" + name);
             }
         }
-        String verified = "file=" + name + " stage=verified progress=100% totalBytes=" + size;
-        statusManager.updateUploadProgress(targetFile.getParent(), verified);
-        log.info("OpenList upload, platform: {}, path: {}, task: {}, {}", platform, destination,
-                taskId == null ? "existing" : taskId, verified);
+        log.info("OpenList upload, platform: {}, file: {}, stage=verified progress=100%", platform, file);
     }
 
     /** 目标仍按主播和场次分目录，保证改后缀和已上传文件查询使用同一路径。 */
@@ -149,6 +142,9 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     private void waitForCopy(UploadPlatformEnum platform, File file, String taskId, long size) {
         long start = System.nanoTime();
         String query = "?tid=" + UriUtils.encodeQueryParam(taskId, StandardCharsets.UTF_8);
+        String totalSize = String.format(Locale.ROOT, "%.2fM", size / (1024.0 * 1024));
+        OpenListCopyTask previous = null;
+        long previousTime = start;
         while (System.nanoTime() - start < COPY_TIMEOUT_NANOS) {
             JSONObject response = request("task/copy/info" + query, Collections.emptyMap());
             OpenListCopyTask task = response.getObject("data", OpenListCopyTask.class);
@@ -156,10 +152,12 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
                 throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "Missing OpenList task: " + taskId);
             }
             task.validate(taskId, size);
-            String snapshot = "file=" + file.getName() + " task=" + taskId + " " + task.describe(platform)
-                    + " totalBytes=" + size + " updated=" + Instant.now();
-            statusManager.updateUploadProgress(file.getParent(), snapshot);
-            log.info("OpenList upload, platform: {}, path: {}, {}", platform, file.getParent(), snapshot);
+            long now = System.nanoTime();
+            String progress = task.describe(platform) + task.speed(platform, previous, now - previousTime);
+            log.info("OpenList upload, platform: {}, file: {}, progress: {}, totalSize: {}",
+                    platform, file.getAbsolutePath(), progress, totalSize);
+            previous = task;
+            previousTime = now;
             if (task.succeeded()) {
                 return;
             }

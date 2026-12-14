@@ -3,7 +3,6 @@ package com.sh.config.manager;
 import com.google.common.collect.Maps;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -25,9 +24,9 @@ public class StatusManager {
     private static ConcurrentMap<String, String> recordStatusMap = Maps.newConcurrentMap();
 
     /**
-     * 按录像目录保存当前平台和最近一次上传进度，释放投稿占用时一并清除。
+     * 按录像目录记录当前投稿平台，投稿结束后释放占用。
      */
-    private static final ConcurrentMap<String, Pair<String, String>> uploadStatusMap = Maps.newConcurrentMap();
+    private static final ConcurrentMap<String, String> uploadStatusMap = Maps.newConcurrentMap();
 
     /**
      * 当前录完的录像是否在被处理，key为录播文件地址，value当前处理的阶段
@@ -42,12 +41,8 @@ public class StatusManager {
             sb.append("\nname: ").append(entry.getKey()).append(", path: ").append(entry.getValue());
         }
         sb.append("\nThere are ").append(uploadStatusMap.keySet().size()).append(" streamers uploading, they are: ");
-        for (Map.Entry<String, Pair<String, String>> entry : uploadStatusMap.entrySet()) {
-            Pair<String, String> upload = entry.getValue();
-            sb.append("\nplatform: ").append(upload.getLeft()).append(", path: ").append(entry.getKey());
-            if (StringUtils.isNotBlank(upload.getRight())) {
-                sb.append(", ").append(upload.getRight());
-            }
+        for (Map.Entry<String, String> entry : uploadStatusMap.entrySet()) {
+            sb.append("\nplatform: ").append(entry.getValue()).append(", path: ").append(entry.getKey());
         }
         sb.append("\nThere are ").append(postProcessMap.keySet().size()).append(" streamers processing, they are: ");
         for (Map.Entry<String, String> entry : postProcessMap.entrySet()) {
@@ -72,12 +67,7 @@ public class StatusManager {
      * @param platform   投稿平台
      */
     public void lockRecordForSubmission(String recordPath, String platform) {
-        uploadStatusMap.put(recordPath, Pair.of(platform, ""));
-    }
-
-    /** 只更新已占用的目录，避免上传完成后重新创建占用记录。 */
-    public void updateUploadProgress(String recordPath, String progress) {
-        uploadStatusMap.computeIfPresent(recordPath, (path, upload) -> Pair.of(upload.getLeft(), progress));
+        uploadStatusMap.put(recordPath, platform);
     }
 
     /**
@@ -88,8 +78,7 @@ public class StatusManager {
     }
 
     public String getCurPlatform(String pathWithTimeV) {
-        Pair<String, String> upload = uploadStatusMap.get(pathWithTimeV);
-        return upload == null ? null : upload.getLeft();
+        return uploadStatusMap.get(pathWithTimeV);
     }
 
 

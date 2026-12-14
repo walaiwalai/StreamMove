@@ -1,8 +1,10 @@
 package com.sh.engine.service.impl;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.sh.config.controller.SysController;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.LocalCacheManager;
 import com.sh.config.manager.StatusManager;
@@ -15,6 +17,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
@@ -26,6 +29,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static com.sh.engine.constant.UploadPlatformEnum.BAIDU_PAN;
 import static com.sh.engine.constant.UploadPlatformEnum.QUARK_PAN;
@@ -35,7 +39,6 @@ public class AlistNetDiskCopyServiceImplTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
     private final AlistNetDiskCopyServiceImpl service = new AlistNetDiskCopyServiceImpl();
-    private final StatusManager status = new StatusManager();
     private final LocalCacheManager cache = new LocalCacheManager();
     private final List<String> calls = new CopyOnWriteArrayList<>();
     private final List<String> replies = new ArrayList<>();
@@ -59,15 +62,12 @@ public class AlistNetDiskCopyServiceImplTest {
         inject("password", "test");
         inject("videoSavePath", folder.getRoot().getPath());
         inject("localCacheManager", cache);
-        inject("statusManager", status);
         cache.set("alist_token", "initial");
-        status.lockRecordForSubmission(video.getParent(), QUARK_PAN.getType());
     }
 
     @After
     public void cleanUp() {
         server.stop(0);
-        status.releaseRecordForSubmission(video.getParent());
         cache.delete("alist_token");
     }
 
@@ -110,7 +110,6 @@ public class AlistNetDiskCopyServiceImplTest {
         assertEquals(calls.get(4), calls.get(6));
         assertEquals("fresh", cache.get("alist_token"));
         assertTrue(calls.get(7).contains("\"refresh\":true"));
-        assertTrue(status.printInfo().contains("stage=verified progress=100%"));
         service.renameFileSuffix(QUARK_PAN, video, "zip");
         assertTrue(calls.get(8).contains("/夸克云盘/主播/场次/P 01.mp4"));
         assertTrue(calls.get(8).contains("P 01.zip"));
@@ -174,8 +173,8 @@ public class AlistNetDiskCopyServiceImplTest {
         OpenListCopyTask task = JSON.parseObject(SUCCESS, OpenListCopyTask.class);
         task.setState(1);
         task.setProgress(50.0);
-        assertTrue(task.describe(QUARK_PAN).contains("preparing confirmedParts=0%"));
-        assertTrue(task.describe(BAIDU_PAN).contains("taskProgress=50.00%"));
+        assertEquals("stage=preparing confirmedParts=0% taskProgress=50.00%", task.describe(QUARK_PAN));
+        assertEquals("stage=uploading taskProgress=50.00%", task.describe(BAIDU_PAN));
         task.setProgress(55.93747823507122);
         assertTrue(task.describe(QUARK_PAN).contains("confirmedParts=12.49%"));
         task.setProgress(97.49982588056972);
@@ -185,45 +184,67 @@ public class AlistNetDiskCopyServiceImplTest {
         task.setProgress(100.0);
         assertEquals("stage=finalizing", task.describe(BAIDU_PAN));
         task.setState(8);
-        assertTrue(task.describe(QUARK_PAN).contains("retrying"));
+        assertEquals("stage=retrying state=8", task.describe(QUARK_PAN));
         task.setState(0);
         assertTrue(task.describe(QUARK_PAN).contains("queued"));
     }
 
     @Test
-    public void reportsRealPartBytesThroughStatusControllerAndPreservesInterrupt() throws Exception {
+    public void measuresOnlyConfirmedQuarkPartsOverActualPollInterval() {
+        OpenListCopyTask previous = JSON.parseObject(SUCCESS, OpenListCopyTask.class);
+        previous.setState(1);
+        previous.setTotalBytes(132L * 1024 * 1024);
+        previous.setProgress(61.875); // 已确认 25%
+        OpenListCopyTask current = JSON.parseObject(SUCCESS, OpenListCopyTask.class);
+        current.setState(1);
+        current.setTotalBytes(previous.getTotalBytes());
+        current.setProgress(85.625); // 已确认 75%
+        long elapsed = TimeUnit.SECONDS.toNanos(12);
+        assertEquals(" speed=5.5M/s", current.speed(QUARK_PAN, previous, elapsed));
+        assertEquals(" speed=0.0M/s", current.speed(QUARK_PAN, current, elapsed));
+        assertEquals("", current.speed(BAIDU_PAN, previous, elapsed));
+        assertEquals("", current.speed(QUARK_PAN, null, elapsed));
+        assertEquals("", previous.speed(QUARK_PAN, current, elapsed));
+        previous.setState(8);
+        assertEquals("", current.speed(QUARK_PAN, previous, elapsed));
+        previous.setState(1);
+        previous.setProgress(50.0);
+        assertEquals("", current.speed(QUARK_PAN, previous, elapsed));
+        current.setProgress(97.5);
+        assertEquals("", current.speed(QUARK_PAN, current, elapsed));
+    }
+
+    @Test
+    public void logsRealPartBytesAndPreservesInterrupt() throws Exception {
         try (RandomAccessFile sample = new RandomAccessFile(video, "rw")) {
             sample.setLength(33554555);
         }
         enqueue("null", "[]", EMPTY, CREATED,
                 "{\"id\":\"job1\",\"state\":1,\"progress\":55.93747823507122,\"total_bytes\":33554555}");
-        inject("statusManager", new StatusManager() {
+        Logger logger = (Logger) LoggerFactory.getLogger(AlistNetDiskCopyServiceImpl.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<ILoggingEvent>() {
             @Override
-            public void updateUploadProgress(String path, String progress) {
-                super.updateUploadProgress(path, progress);
-                if (progress.contains("stage=uploading")) {
+            protected void append(ILoggingEvent event) {
+                super.append(event);
+                if (event.getFormattedMessage().contains("stage=uploading")) {
                     Thread.currentThread().interrupt();
                 }
             }
-        });
+        };
+        logs.start();
+        logger.addAppender(logs);
         try {
             expectFailure();
             assertTrue(Thread.currentThread().isInterrupted());
         } finally {
             Thread.interrupted();
+            logger.detachAppender(logs);
+            logs.stop();
         }
-        SysController controller = new SysController();
-        Field field = SysController.class.getDeclaredField("statusManager");
-        field.setAccessible(true);
-        field.set(controller, status);
-        JSONObject request = new JSONObject();
-        request.put("token", "sys-refresh");
-        String snapshot = controller.getStatus(request);
-        assertTrue(snapshot.contains("platform: QUARK_PAN"));
-        assertTrue(snapshot.contains("file=P 01.mp4 task=job1 stage=uploading"));
-        assertTrue(snapshot.contains("confirmedBytes=4194304 totalBytes=33554555"));
-        status.releaseRecordForSubmission(video.getParent());
-        assertFalse(controller.getStatus(request).contains("job1"));
+        String message = logs.list.get(0).getFormattedMessage();
+        String progress = "stage=uploading confirmedParts=12.49% confirmedBytes=4194304";
+        assertEquals("OpenList upload, platform: QUARK_PAN, file: " + video.getAbsolutePath()
+                + ", progress: " + progress + ", totalSize: 32.00M", message);
     }
 
     @Test
@@ -243,14 +264,19 @@ public class AlistNetDiskCopyServiceImplTest {
     }
 
     @Test
-    public void progressFollowsSubmissionLifetimeAndKeepsPlatform() {
+    public void submissionOnlyTracksPlatformAndDirectoryUntilRelease() {
+        StatusManager status = new StatusManager();
         String path = video.getParent();
-        status.updateUploadProgress(path, "file=P 01.mp4 stage=uploading taskProgress=20%");
-        assertEquals(QUARK_PAN.getType(), status.getCurPlatform(path));
-        assertTrue(status.printInfo().contains("file=P 01.mp4 stage=uploading taskProgress=20%"));
-        status.releaseRecordForSubmission(path);
-        status.updateUploadProgress(path, "stale");
+        status.lockRecordForSubmission(path, QUARK_PAN.getType());
+        try {
+            assertEquals(QUARK_PAN.getType(), status.getCurPlatform(path));
+            assertTrue(status.isPathOccupied(path, "主播"));
+            assertTrue(status.printInfo().contains("platform: QUARK_PAN, path: " + path + "\n"));
+        } finally {
+            status.releaseRecordForSubmission(path);
+        }
         assertNull(status.getCurPlatform(path));
+        assertFalse(status.isPathOccupied(path, "主播"));
         assertFalse(status.printInfo().contains(path));
     }
 
@@ -259,7 +285,7 @@ public class AlistNetDiskCopyServiceImplTest {
             service.copyFileToNetDisk(QUARK_PAN, video);
             fail("unexpected success");
         } catch (StreamerRecordException expected) {
-            assertFalse(status.printInfo().contains("stage=verified"));
+            assertNotNull(expected.getErrorEnum());
         }
     }
 }
