@@ -2,19 +2,14 @@ version: '3.3'
 
 services:
   alist:
-    image: 'stream-alist:3.45.1-quark-replay1'
-    build:
-      context: ./docker/alist
-    container_name: alist
+    image: "openlistteam/openlist:v4.2.10@sha256:a014c4d7c9ea4960a57eb22d0541c1753d141016846e8e0f67f3547d573d4547"
+    container_name: ${NETDISK_CONTAINER_NAME:-alist}
+    user: "0:0"
     volumes:
-      - "/etc/alist:/opt/alist/data"
+      - "${NETDISK_DATA_DIR:-/etc/alist}:/opt/openlist/data"
       - "/home/admin/stream/download:/home/admin/stream/download"
     ports:
-      - "5244:5244"
-    environment:
-      - PUID=0
-      - PGID=0
-      - UMASK=022
+      - "${NETDISK_LISTEN:-5244}:5244"
     restart: unless-stopped
     networks:
       - stream-docker

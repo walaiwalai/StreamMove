@@ -26,10 +26,18 @@ git fetch origin "$BRANCH"
 git checkout "$BRANCH"
 git pull --ff-only origin "$BRANCH"
 
-# AList 修复沿用同一个部署入口，仅重建和更新该服务。
+# 保留服务名 alist，兼容已有的 WebDAV 和应用配置。
 if [ "$TARGET" = alist ]; then
-    compose build alist
     compose up -d --no-deps alist
+    # 独立验证实例不能刷新线上缓存。网关重启后旧登录令牌失效。
+    if [ "${NETDISK_CONTAINER_NAME:-alist}" = alist ] && [ -n "$(compose ps -q stream-move)" ]; then
+        curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 \
+            http://127.0.0.1:5244/api/public/settings >/dev/null
+        result=$(curl -fsS --max-time 30 -H 'Content-Type: application/json' \
+            -d '{"token":"sys-refresh"}' http://127.0.0.1:8080/api/sys/refresh)
+        [ "$result" = ok ] || { echo 'StreamMove cache refresh failed' >&2; exit 1; }
+        echo 'StreamMove cache refreshed'
+    fi
     exit 0
 fi
 
