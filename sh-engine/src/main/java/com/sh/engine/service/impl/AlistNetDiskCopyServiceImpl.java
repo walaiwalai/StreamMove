@@ -1,15 +1,15 @@
 package com.sh.engine.service.impl;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Maps;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.LocalCacheManager;
+import com.sh.config.manager.StatusManager;
 import com.sh.config.utils.OkHttpClientUtil;
 import com.sh.engine.constant.UploadPlatformEnum;
-import com.sh.engine.model.ffmpeg.RcloneMoveCmd;
 import com.sh.engine.service.NetDiskCopyService;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.MediaType;
@@ -18,22 +18,34 @@ import okhttp3.RequestBody;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.UriUtils;
 
 import javax.annotation.Resource;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
-/**
- * 通过alist来实现本地存储 -> 各种网盘
- *
- * @Author : caiwen
- * @Date: 2025/1/29
- */
+/** 通过 OpenList 在共享的本地录像挂载与目标网盘间复制，沿用原 alist 配置。 */
 @Slf4j
 @Component
 public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
+    private static final String ALIST_TOKEN_KEY = "alist_token";
+    private static final String LOCAL_MOUNT = "/本地存储";
+    private static final long COPY_TIMEOUT_NANOS = TimeUnit.HOURS.toNanos(4);
+    private static final Map<UploadPlatformEnum, String> MOUNTS = ImmutableMap.<UploadPlatformEnum, String>builder()
+            .put(UploadPlatformEnum.BAIDU_PAN, "/百度网盘")
+            .put(UploadPlatformEnum.ALI_PAN, "/阿里云盘")
+            .put(UploadPlatformEnum.QUARK_PAN, "/夸克云盘")
+            .put(UploadPlatformEnum.UC_PAN, "/UC网盘")
+            .put(UploadPlatformEnum.TIAN_YI_PAN, "/天翼云盘")
+            .put(UploadPlatformEnum.ALY_OSS, "/阿里云OSS")
+            .build();
+
     @Value("${alist.server.host}")
     private String host;
     @Value("${alist.server.port}")
@@ -44,46 +56,145 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     private String password;
     @Value("${sh.video-save.path}")
     private String videoSavePath;
-
-
     @Resource
     private LocalCacheManager localCacheManager;
-
-    private static final Map<String, String> UPLOAD_PLATFORM_TO_ALIST_PATH_MAP = Maps.newHashMap();
-    private static final String ALIST_TOKEN_KEY = "alist_token";
-    private static final String ALIST_LOCAL_STORAGE_PATH = "/本地存储";
-
-    static {
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.BAIDU_PAN.getType(), "/百度网盘");
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.ALI_PAN.getType(), "/阿里云盘");
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.QUARK_PAN.getType(), "/夸克云盘");
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.UC_PAN.getType(), "/UC网盘");
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.TIAN_YI_PAN.getType(), "/天翼云盘");
-        UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.put(UploadPlatformEnum.ALY_OSS.getType(), "/阿里云OSS");
-    }
+    @Resource
+    private StatusManager statusManager;
 
     @Override
     public boolean checkBasePathExist(UploadPlatformEnum platform) {
-        JSONObject info = getDirInfo(UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.get(platform.getType()));
-        return info != null;
+        String mount = MOUNTS.get(platform);
+        if (mount == null) {
+            return false;
+        }
+        JSONObject directory = request("fs/get", ImmutableMap.of("path", mount)).getJSONObject("data");
+        return directory != null && directory.getBooleanValue("is_dir");
     }
 
-    /**
-     * 从本地存储拷贝到目标网盘
-     *
-     * @param platform
-     * @param targetFile
-     * @return 任务id
-     */
     @Override
     public void copyFileToNetDisk(UploadPlatformEnum platform, File targetFile) {
-        String recordPath = targetFile.getParentFile().getAbsolutePath();
+        long size = targetFile.length();
+        Path root = Paths.get(videoSavePath).toAbsolutePath().normalize();
+        Path file = targetFile.toPath().toAbsolutePath().normalize();
+        if (!targetFile.isFile() || size <= 0 || !file.startsWith(root) || !MOUNTS.containsKey(platform)) {
+            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Invalid OpenList upload source: " + file);
+        }
+        String relative = "/" + root.relativize(file.getParent()).toString().replace(File.separatorChar, '/');
+        String destination = destinationDirectory(platform, targetFile);
+        String name = targetFile.getName();
+        statusManager.updateUploadProgress(targetFile.getParent(), "file=" + name + " stage=checking");
+        request("fs/mkdir", ImmutableMap.of("path", destination));
+        String taskId = findActiveTask(relative + "/" + name, destination, platform);
+        if (taskId != null || !remoteFileMatches(destination, name, size)) {
+            if (taskId == null) {
+                taskId = startCopy(LOCAL_MOUNT + relative, destination, name);
+            }
+            waitForCopy(platform, targetFile, taskId, size);
+            if (!remoteFileMatches(destination, name, size)) {
+                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
+                        "OpenList file missing after copy, task=" + taskId + ", file=" + name);
+            }
+        }
+        String verified = "file=" + name + " stage=verified progress=100% totalBytes=" + size;
+        statusManager.updateUploadProgress(targetFile.getParent(), verified);
+        log.info("OpenList upload, platform: {}, path: {}, task: {}, {}", platform, destination,
+                taskId == null ? "existing" : taskId, verified);
+    }
 
-        String fromFilePath = targetFile.getAbsolutePath();
-        String toFilePath = createFolder(platform, recordPath);
+    /** 目标仍按主播和场次分目录，保证改后缀和已上传文件查询使用同一路径。 */
+    private String destinationDirectory(UploadPlatformEnum platform, File file) {
+        File recording = file.getAbsoluteFile().getParentFile();
+        return MOUNTS.get(platform) + "/" + recording.getParentFile().getName() + "/" + recording.getName();
+    }
 
-        RcloneMoveCmd rcloneMoveCmd = new RcloneMoveCmd(fromFilePath, toFilePath);
-        rcloneMoveCmd.execute(14400);
+    /** 应用重启或上次轮询中断时，按完整源和目标复用任务，不能只匹配 P01.mp4。 */
+    private String findActiveTask(String source, String destination, UploadPlatformEnum platform) {
+        String mount = MOUNTS.get(platform);
+        String expected = "copy [" + LOCAL_MOUNT + "](" + source + ") to [" + mount + "]("
+                + destination.substring(mount.length()) + ")";
+        JSONArray tasks = request("task/copy/undone", null).getJSONArray("data");
+        if (tasks == null) {
+            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Missing OpenList task list");
+        }
+        for (int i = 0; i < tasks.size(); i++) {
+            JSONObject task = tasks.getJSONObject(i);
+            if (expected.equals(task.getString("name"))) {
+                return requireTaskId(task);
+            }
+        }
+        return null;
+    }
+
+    /** 单文件提交，不允许网关覆盖同名文件或将提交成功当作文件已上传。 */
+    private String startCopy(String source, String destination, String name) {
+        JSONObject result = request("fs/copy", ImmutableMap.of("src_dir", source, "dst_dir", destination,
+                "names", Collections.singletonList(name), "overwrite", false)).getJSONObject("data");
+        JSONArray tasks = result == null ? null : result.getJSONArray("tasks");
+        if (tasks == null || tasks.size() != 1) {
+            throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "Expected one OpenList copy task for " + name);
+        }
+        return requireTaskId(tasks.getJSONObject(0));
+    }
+
+    /** 没有可追踪的任务 ID 时不能确认异步操作。 */
+    private String requireTaskId(JSONObject task) {
+        String id = task.getString("id");
+        if (StringUtils.isBlank(id)) {
+            throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "Missing OpenList copy task ID");
+        }
+        return id;
+    }
+
+    /** 复用原上传线程和四小时上限。请求异常时交由下一轮调度按路径找回任务。 */
+    private void waitForCopy(UploadPlatformEnum platform, File file, String taskId, long size) {
+        long start = System.nanoTime();
+        String query = "?tid=" + UriUtils.encodeQueryParam(taskId, StandardCharsets.UTF_8);
+        while (System.nanoTime() - start < COPY_TIMEOUT_NANOS) {
+            JSONObject response = request("task/copy/info" + query, Collections.emptyMap());
+            OpenListCopyTask task = response.getObject("data", OpenListCopyTask.class);
+            if (task == null) {
+                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "Missing OpenList task: " + taskId);
+            }
+            task.validate(taskId, size);
+            String snapshot = "file=" + file.getName() + " task=" + taskId + " " + task.describe(platform)
+                    + " totalBytes=" + size + " updated=" + Instant.now();
+            statusManager.updateUploadProgress(file.getParent(), snapshot);
+            log.info("OpenList upload, platform: {}, path: {}, {}", platform, file.getParent(), snapshot);
+            if (task.succeeded()) {
+                return;
+            }
+            try {
+                TimeUnit.SECONDS.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "OpenList wait interrupted: " + taskId, e);
+            }
+        }
+        request("task/copy/cancel" + query, Collections.emptyMap());
+        throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_TIMEOUT, "OpenList copy timed out: " + taskId);
+    }
+
+    /** 强制刷新列表，绕过 OpenList 写入后的临时缓存。同名异大小时拒绝覆盖和记成功。 */
+    private boolean remoteFileMatches(String directory, String name, long size) {
+        JSONObject listing = request("fs/list", ImmutableMap.of("path", directory, "refresh", true,
+                "page", 1, "per_page", 0)).getJSONObject("data");
+        JSONArray files = listing == null ? null : listing.getJSONArray("content");
+        if (listing == null || listing.getInteger("total") == null
+                || listing.getIntValue("total") != (files == null ? 0 : files.size())) {
+            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Incomplete OpenList listing for " + directory);
+        }
+        for (int i = 0; files != null && i < files.size(); i++) {
+            JSONObject entry = files.getJSONObject(i);
+            if (!name.equals(entry.getString("name"))) {
+                continue;
+            }
+            if (!Boolean.FALSE.equals(entry.getBoolean("is_dir")) || entry.getLongValue("size") != size) {
+                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
+                        "OpenList file conflict: " + directory + "/" + name + ", expected bytes=" + size);
+            }
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -91,123 +202,54 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
         if (StringUtils.isBlank(newSuffix)) {
             return;
         }
-
-        String originalName = targetFile.getName();
-        String newName = buildRenamedName(originalName, newSuffix);
-        if (StringUtils.equals(originalName, newName)) {
-            return;
+        String name = targetFile.getName();
+        int dot = name.lastIndexOf('.');
+        String newName = (dot > 0 ? name.substring(0, dot) : name) + "." + newSuffix;
+        if (!name.equals(newName)) {
+            String path = destinationDirectory(platform, targetFile) + "/" + name;
+            request("fs/rename", ImmutableMap.of("path", path, "name", newName));
+            log.info("OpenList file renamed, path: {}, name: {}", path, newName);
         }
-
-        // 推算网盘上文件的完整路径：/{平台目录}/{streamerName}/{timeV}/{originalName}
-        String recordPath = targetFile.getParentFile().getAbsolutePath();
-        String timeV = new File(recordPath).getName();
-        String streamerName = new File(recordPath).getParentFile().getName();
-        String remoteFilePath = UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.get(platform.getType())
-                + "/" + streamerName + "/" + timeV + "/" + originalName;
-
-        Map<String, String> params = ImmutableMap.of(
-                "path", remoteFilePath,
-                "name", newName
-        );
-        Request request = new Request.Builder()
-                .url(getDomainUrl() + "/api/fs/rename")
-                .post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params)))
-                .addHeader("Authorization", getToken())
-                .addHeader("Content-Type", "application/json")
-                .build();
-
-        String resp = OkHttpClientUtil.execute(request);
-        JSONObject respObj = JSON.parseObject(resp);
-        if (respObj == null || !Objects.equals(respObj.getString("message"), "success")) {
-            log.error("alist rename file error, path: {}, name: {}, resp: {}", remoteFilePath, newName, resp);
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM);
-        }
-        log.info("alist rename file success, path: {} -> name: {}", remoteFilePath, newName);
     }
 
-    /**
-     * 用新的后缀替换原文件名后缀；原文件名无后缀时直接追加
-     */
-    private String buildRenamedName(String originalName, String newSuffix) {
-        int dotIdx = originalName.lastIndexOf('.');
-        String baseName = dotIdx > 0 ? originalName.substring(0, dotIdx) : originalName;
-        return baseName + "." + newSuffix;
+    /** OpenList 用 HTTP 200 携带业务状态码。只有明确拒绝登录态时才重新鉴权一次。 */
+    private JSONObject request(String endpoint, Map<String, ?> params) {
+        Request.Builder builder = new Request.Builder().url("http://" + host + ":" + port + "/api/" + endpoint);
+        if (params != null) {
+            builder.post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params)));
+        }
+        for (int attempt = 0; ; attempt++) {
+            String token = localCacheManager.get(ALIST_TOKEN_KEY);
+            if (StringUtils.isBlank(token)) {
+                token = login();
+            }
+            Request request = builder.header("Authorization", token).build();
+            JSONObject response = JSON.parseObject(OkHttpClientUtil.execute(request));
+            int code = response == null ? -1 : response.getIntValue("code");
+            if (code == 200) {
+                return response;
+            }
+            if (code != 401 || attempt != 0) {
+                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR,
+                        "OpenList request failed, endpoint=" + endpoint + ", code=" + code);
+            }
+            localCacheManager.delete(ALIST_TOKEN_KEY);
+        }
     }
 
-    private String createFolder(UploadPlatformEnum platform, String recordPath) {
-        if (!UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.containsKey(platform.getType())) {
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM);
+    /** 使用已有网关账号，缺少令牌时不写缓存。 */
+    private String login() {
+        Map<String, String> params = ImmutableMap.of("username", username, "password", password);
+        Request request = new Request.Builder().url("http://" + host + ":" + port + "/api/auth/login")
+                .post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params))).build();
+        JSONObject response = JSON.parseObject(OkHttpClientUtil.execute(request));
+        JSONObject result = response == null ? null : response.getJSONObject("data");
+        if (response == null || response.getIntValue("code") != 200 || result == null
+                || StringUtils.isBlank(result.getString("token"))) {
+            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "OpenList login failed");
         }
-
-        String timeV = new File(recordPath).getName();
-        String streamerName = new File(recordPath).getParentFile().getName();
-        String tDirPath = UPLOAD_PLATFORM_TO_ALIST_PATH_MAP.get(platform.getType()) + "/" + streamerName + "/" + timeV;
-        if (getDirInfo(tDirPath) != null) {
-            return tDirPath;
-        }
-
-        // 创建文件夹
-        Map<String, String> params = ImmutableMap.of(
-                "path", tDirPath
-        );
-        Request request = new Request.Builder()
-                .url(getDomainUrl() + "/api/fs/mkdir")
-                .post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params)))
-                .addHeader("Authorization", getToken())
-                .addHeader("Content-Type", "application/json")
-                .build();
-
-        String resp = OkHttpClientUtil.execute(request);
-        if (!Objects.equals(JSON.parseObject(resp).getString("message"), "success")) {
-            log.error("creat foler error, msg: {}", resp);
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM);
-        }
-        return tDirPath;
-    }
-
-
-    private JSONObject getDirInfo(String dirPath) {
-        Map<String, String> params = ImmutableMap.of(
-                "path", dirPath,
-                "password", ""
-        );
-        Request request = new Request.Builder()
-                .url(getDomainUrl() + "/api/fs/get")
-                .post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params)))
-                .addHeader("Authorization", getToken())
-                .addHeader("Content-Type", "application/json")
-                .build();
-
-        String resp = OkHttpClientUtil.execute(request);
-        return JSON.parseObject(resp).getJSONObject("data");
-    }
-
-
-    private String getToken() {
-        String token = localCacheManager.get(ALIST_TOKEN_KEY);
-        if (StringUtils.isNotBlank(token)) {
-            return token;
-        }
-
-        Map<String, String> params = ImmutableMap.of(
-                "username", username,
-                "password", password
-        );
-
-        Request request = new Request.Builder()
-                .url(getDomainUrl() + "/api/auth/login")
-                .post(RequestBody.create(MediaType.parse("application/json"), JSON.toJSONString(params)))
-                .addHeader("Content-Type", "application/json")
-                .build();
-        String resp = OkHttpClientUtil.execute(request);
-        token = JSON.parseObject(resp).getJSONObject("data").getString("token");
-
-        // 48小时有效
+        String token = result.getString("token");
         localCacheManager.set(ALIST_TOKEN_KEY, token, 47, TimeUnit.HOURS);
         return token;
-    }
-
-    private String getDomainUrl() {
-        return "http://" + host + ":" + port;
     }
 }

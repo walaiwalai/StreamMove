@@ -1,7 +1,6 @@
 ## 1. 介绍
 
-本项目用借助streamlink & alist & ffmpeg & playwright 等工具，用java实现直播/录像下载(streamlink)、视频剪辑(ffmpeg)
-、视频上传(alist)的一体化流程。
+本项目用 Java 串联 streamlink 直播与录像下载、ffmpeg 剪辑、OpenList 网盘上传和 Playwright 网页投稿。
 
 **支持录播平台**：streamlink支持的所有平台，目前包括：
 
@@ -17,7 +16,7 @@
 
 **支持视频上传平台**：
 
-- 各大网盘，采用alist + rclone将本地存储 -> 目标网盘（百度云盘、阿里云盘、夸克网盘等）
+- 通过 OpenList 复制任务将共享录像目录的文件上传到百度、夸克等网盘
 - Bilibili
 - 抖音（页面自动化与 Java HTTP 两种方式）
 
@@ -33,7 +32,7 @@
 
 - stream-move：整体的调度框架，包括下载、合并、视频上传
 - stream-detect：独立部署的轻量 HTTP 识别服务，提供 RapidOCR ONNX 与游戏 YOLO ONNX 推理；代码位于同级独立项目 `stream-detect`
-- alist：提供各种的网盘的传输服务
+- OpenList 提供网盘传输服务，沿用 Compose 服务名 `alist` 和 `alist.server.*` 配置
 
 `StreamerRecord` 不再包含 Paddle/FastDeploy/PicoDet 模型和识别容器。先单独启动
 `stream-detect`，再把下面的 `ocr.server.*` 指向该服务；现有 Java 调用接口保持兼容。
@@ -74,7 +73,7 @@ ocr.server.host=127.0.0.1
 ocr.server.port=5000
 ocr.server.token=xxx
 
-# alist网盘服务
+# OpenList 网盘服务
 alist.server.host=alist
 alist.server.username=admin
 alist.server.password=123456
@@ -216,9 +215,11 @@ FFmpeg 与两个 OCR 消费线程之间的背压，避免长录像占用无限�
 - 当前实际抓取到的美团创作者官方登录页只有手机号和短信验证码，没有二维码。登录失效时系统会发送明确告警；需要用桌面的 Cookies 维护工具完成短信登录，再把 `meituan-cookies.json` 更新到服务器。系统不会把整个登录页截图冒充二维码。
 - 抖音、微信视频号和美团是否启用，会由 `webUploaderLoginCheckCron` 定时检查；未配置到任何主播的平台会自动跳过，并与实际上传共用平台信号量，避免同时打开同一浏览器目录。
 
-### 4. alist配置
+### 4. OpenList 配置
 
-在配置挂在目录时，对应的**挂载路径**名设置为：
+使用 Compose 锁定的官方 OpenList v4.2.10。将本地存储挂载为 `/本地存储`，根目录指向 StreamMove 的 `sh.video-save.path`。两个容器必须能读到同一份录像。应用账号需要源目录读取、复制、目标目录写入、刷新列表和查询自身任务权限。启用后缀修改时还要有重命名权限。
+
+目标网盘挂载路径如下。
 
 - 百度云盘：/百度网盘
 - 阿里云盘：/阿里云盘
@@ -226,7 +227,16 @@ FFmpeg 与两个 OCR 消费线程之间的背压，避免长录像占用无限�
 - UC网盘：/UC网盘
 - 天翼云盘：/天翼云盘
 
-### 4. 本地编译
+#### 查看上传进度
+
+在运行日志中搜索 `OpenList upload`，或按原有鉴权方式请求 `POST /api/sys/statusInfo`。每个文件单独提交，约每 10 秒查询一次任务。状态接口只显示进行中的投稿，结束后查日志。
+
+- 夸克的 `preparing` 包含计算哈希。进入 `uploading` 后，`confirmedBytes` 和 `confirmedParts` 是依据当前版本本地源的驱动进度换算的已确认分片字节和占比。
+- 百度的 `taskProgress` 是驱动上报的本轮分片与提交步骤进度，不能推算已上传字节。排队、重试、收尾和刷新核验单独标明阶段。
+- 任务成功后强制刷新网盘目录，同名文件大小与本地一致才记录 `stage=verified progress=100%`。已存在的同名同大小文件可复用，同名异大小文件不覆盖。该检查不比对文件哈希。
+- 升级网关时核对[复制接口](https://openlistteam.github.io/docs/guide/api/fs.html)、[任务接口](https://openlistteam.github.io/docs/guide/api/task.html)、[夸克进度](https://github.com/OpenListTeam/OpenList/blob/v4.2.10/drivers/quark_uc/driver.go)和[百度进度](https://github.com/OpenListTeam/OpenList/blob/v4.2.10/drivers/baidu_netdisk/driver.go)，用临时文件复核任务名称、状态码和进度口径。
+
+### 5. 本地编译
 
 ```shell
 # 没有maven安装以下：apt install maven
@@ -239,9 +249,6 @@ docker build -t stream-move:latest -f Dockerfile .
 # 启动docker
 docker-compose up -d
 ```
-
-# 登录alist，配置rclone账号
-
 
 ## 参考项目：
 

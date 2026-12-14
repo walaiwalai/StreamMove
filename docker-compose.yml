@@ -26,7 +26,6 @@ services:
       - /home/admin/stream/dump:/home/admin/stream/dump
       - /home/admin/stream/account:/home/admin/stream/account
       - /home/admin/stream/thumbnail:/home/admin/stream/thumbnail
-      - /home/admin/stream/config/rclone.conf:/root/.config/rclone/rclone.conf:ro
     ports:
       - "8080:8080"
     restart: unless-stopped
