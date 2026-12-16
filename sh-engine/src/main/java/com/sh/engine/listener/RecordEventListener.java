@@ -1,5 +1,6 @@
 package com.sh.engine.listener;
 
+import com.sh.config.configuration.DriverMode;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.engine.event.StreamRecordEndEvent;
@@ -24,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Component
+@DriverMode
 public class RecordEventListener {
     private static final String DANMAKU_OSS_PREFIX = "danmaku";
 

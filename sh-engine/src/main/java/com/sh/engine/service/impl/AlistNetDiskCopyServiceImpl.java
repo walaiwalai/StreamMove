@@ -69,7 +69,7 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     }
 
     @Override
-    public void copyFileToNetDisk(UploadPlatformEnum platform, File targetFile) {
+    public void copyFileToNetDisk(UploadPlatformEnum platform, File targetFile, String streamerName) {
         long size = targetFile.length();
         Path root = Paths.get(videoSavePath).toAbsolutePath().normalize();
         Path file = targetFile.toPath().toAbsolutePath().normalize();
@@ -77,7 +77,7 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
             throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Invalid OpenList upload source: " + file);
         }
         String relative = "/" + root.relativize(file.getParent()).toString().replace(File.separatorChar, '/');
-        String destination = destinationDirectory(platform, targetFile);
+        String destination = destinationDirectory(platform, targetFile, streamerName);
         String name = targetFile.getName();
         request("fs/mkdir", ImmutableMap.of("path", destination));
         String taskId = findActiveTask(relative + "/" + name, destination, platform);
@@ -95,9 +95,9 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     }
 
     /** 目标仍按主播和场次分目录，保证改后缀和已上传文件查询使用同一路径。 */
-    private String destinationDirectory(UploadPlatformEnum platform, File file) {
+    private String destinationDirectory(UploadPlatformEnum platform, File file, String streamerName) {
         File recording = file.getAbsoluteFile().getParentFile();
-        return MOUNTS.get(platform) + "/" + recording.getParentFile().getName() + "/" + recording.getName();
+        return MOUNTS.get(platform) + "/" + streamerName + "/" + recording.getName();
     }
 
     /** 应用重启或上次轮询中断时，按完整源和目标复用任务，不能只匹配 P01.mp4。 */
@@ -196,7 +196,7 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     }
 
     @Override
-    public void renameFileSuffix(UploadPlatformEnum platform, File targetFile, String newSuffix) {
+    public void renameFileSuffix(UploadPlatformEnum platform, File targetFile, String streamerName, String newSuffix) {
         if (StringUtils.isBlank(newSuffix)) {
             return;
         }
@@ -204,7 +204,7 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
         int dot = name.lastIndexOf('.');
         String newName = (dot > 0 ? name.substring(0, dot) : name) + "." + newSuffix;
         if (!name.equals(newName)) {
-            String path = destinationDirectory(platform, targetFile) + "/" + name;
+            String path = destinationDirectory(platform, targetFile, streamerName) + "/" + name;
             request("fs/rename", ImmutableMap.of("path", path, "name", newName));
             log.info("OpenList file renamed, path: {}, name: {}", path, newName);
         }

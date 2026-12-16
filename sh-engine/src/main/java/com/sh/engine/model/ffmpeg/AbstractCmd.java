@@ -1,5 +1,6 @@
 package com.sh.engine.model.ffmpeg;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import lombok.extern.slf4j.Slf4j;
@@ -7,6 +8,7 @@ import org.apache.commons.exec.*;
 import org.apache.commons.lang3.SystemUtils;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -18,12 +20,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  **/
 @Slf4j
 public abstract class AbstractCmd {
-    private static final ExecutorService CMD_EXECUTOR = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r);
-        t.setName("cmd-exec-thread-" + t.getId());
-        t.setDaemon(true);
-        return t;
-    });
+    // 长录制与短探测不互相排队。容量耗尽立即拒绝，避免超时后才启动命令。
+    private static final int MAX_CONCURRENT_COMMANDS = 64;
+    private static final ExecutorService CMD_EXECUTOR = new ThreadPoolExecutor(
+            0, MAX_CONCURRENT_COMMANDS, 60, TimeUnit.SECONDS, new SynchronousQueue<>(),
+            new ThreadFactoryBuilder().setNameFormat("cmd-exec-%d").setDaemon(true).build(),
+            new ThreadPoolExecutor.AbortPolicy());
 
     private volatile ExecuteWatchdog watchdog;
     private final AtomicBoolean isTimeout = new AtomicBoolean(false);
@@ -36,12 +38,30 @@ public abstract class AbstractCmd {
 
 
     protected String command;
+    private CommandLine argumentCommand;
+    private ExecuteStreamHandler streamHandler;
 
     protected AbstractCmd(String command) {
         this.command = command;
     }
 
-    public void execute(long timeoutSeconds) {
+    /** 参数数组和原始输出流供二进制媒体命令使用，不经过 shell 或文本行解码。 */
+    protected AbstractCmd(List<String> arguments, ExecuteStreamHandler streamHandler) {
+        if (arguments == null || arguments.isEmpty()) {
+            throw new IllegalArgumentException("Empty command arguments");
+        }
+        argumentCommand = new CommandLine(arguments.get(0));
+        for (String value : arguments.subList(1, arguments.size())) {
+            argumentCommand.addArgument(value, false);
+        }
+        this.streamHandler = streamHandler;
+    }
+
+    /** 保留原字符串命令的 shell 语义；参数数组命令直接执行。 */
+    private CommandLine buildCommandLine() {
+        if (argumentCommand != null) {
+            return argumentCommand;
+        }
         CommandLine cmdLine;
         if (SystemUtils.IS_OS_WINDOWS) {
             cmdLine = CommandLine.parse("cmd.exe");
@@ -51,18 +71,16 @@ public abstract class AbstractCmd {
             cmdLine.addArgument("-c");
         }
 
-        // 处理管道命令会报错，所以不解析
         cmdLine.addArgument(command, false);
-        log.info("Starting command, type: {}", getClass().getSimpleName());
+        return cmdLine;
+    }
 
-        DefaultExecutor executor = new DefaultExecutor();
-
-        // 设置超时监控
-        this.watchdog = new ExecuteWatchdog(TimeUnit.SECONDS.toMillis(timeoutSeconds));
-        executor.setWatchdog(watchdog);
-
-        // 配置输出流处理
-        executor.setStreamHandler(new PumpStreamHandler(
+    /** 默认处理文本行；媒体子类可提供二进制输出流。 */
+    private ExecuteStreamHandler outputHandler() {
+        if (streamHandler != null) {
+            return streamHandler;
+        }
+        return new PumpStreamHandler(
                 new LogOutputStream() {
                     @Override
                     protected void processLine(String line, int level) {
@@ -74,8 +92,25 @@ public abstract class AbstractCmd {
                     protected void processLine(String line, int level) {
                         processErrorLine(line);
                     }
-                }
-        ));
+                });
+    }
+
+    public void execute(long timeoutSeconds) {
+        isTimeout.set(false);
+        exitCode = -1;
+        if (Thread.currentThread().isInterrupted()) {
+            throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command cancelled before execution", new InterruptedException());
+        }
+        CommandLine cmdLine = buildCommandLine();
+        log.info("Starting command, type: {}", getClass().getSimpleName());
+
+        DefaultExecutor executor = new DefaultExecutor();
+
+        // 设置超时监控
+        this.watchdog = new ExecuteWatchdog(TimeUnit.SECONDS.toMillis(timeoutSeconds));
+        executor.setWatchdog(watchdog);
+
+        executor.setStreamHandler(outputHandler());
 
         startTime = System.currentTimeMillis();
         try {
@@ -84,42 +119,54 @@ public abstract class AbstractCmd {
                     return executor.execute(cmdLine);
                 } catch (ExecuteException e) {
                     exitCode = e.getExitValue();
-                    throw new RuntimeException("Command exit with non-zero code", e);
+                    throw new StreamerRecordException(ErrorEnum.CMD_EXIT_CODE_UN_NORMAL, "Command exited abnormally", e);
                 } catch (IOException e) {
-                    throw new RuntimeException("Command IO error", e);
+                    throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command IO failed", e);
                 }
             }, CMD_EXECUTOR);
 
             exitCode = future.get(timeoutSeconds, TimeUnit.SECONDS);
             log.info("Command completed, type: {}, durationSeconds: {}",
                     getClass().getSimpleName(), (System.currentTimeMillis() - startTime) / 1000);
-        } catch (Exception e) {
-            long endTime = System.currentTimeMillis();
-            // 1. 超时场景
-            if (e instanceof TimeoutException || watchdog.killedProcess()) {
-                isTimeout.set(true);
+        } catch (InterruptedException e) {
+            try {
                 killProcess();
-                log.info("Command timed out, type: {}, durationSeconds: {}",
-                        getClass().getSimpleName(), (endTime - startTime) / 1000);
-            } else {
-                // 2. 非超时异常：区分类型（还原原逻辑）
-                Throwable rootCause = e.getCause();
-                if (rootCause instanceof RuntimeException && rootCause.getCause() instanceof IOException) {
-                    IOException ioEx = (IOException) rootCause.getCause();
-                    if (ioEx instanceof ExecuteException) {
-                        // 命令执行返回非0退出码（原逻辑的ExecuteException场景）
-                        log.info("Command failed, type: {}, exitCode: {}", getClass().getSimpleName(), exitCode);
-                        throw new StreamerRecordException(ErrorEnum.CMD_EXIT_CODE_UN_NORMAL);
-                    } else {
-                        // 普通IO异常（原逻辑的IOException场景）
-                        log.error("Command IO error, type: {}", getClass().getSimpleName(), e);
-                        throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR);
-                    }
+            } finally {
+                Thread.currentThread().interrupt();
+            }
+            throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command interrupted, type: " + getClass().getSimpleName(), e);
+        } catch (Exception e) {
+            handleFailure(e);
+        }
+    }
+
+    /** 保留既有超时标志契约，其他执行失败按原错误码传播并保留原因。 */
+    private void handleFailure(Exception e) {
+        long endTime = System.currentTimeMillis();
+        // 1. 超时场景
+        if (e instanceof TimeoutException || watchdog.killedProcess()) {
+            isTimeout.set(true);
+            killProcess();
+            log.info("Command timed out, type: {}, durationSeconds: {}",
+                    getClass().getSimpleName(), (endTime - startTime) / 1000);
+        } else {
+            // 2. 非超时异常：区分类型（还原原逻辑）
+            Throwable rootCause = e.getCause();
+            if (rootCause instanceof RuntimeException && rootCause.getCause() instanceof IOException) {
+                IOException ioEx = (IOException) rootCause.getCause();
+                if (ioEx instanceof ExecuteException) {
+                    // 命令执行返回非0退出码（原逻辑的ExecuteException场景）
+                    log.info("Command failed, type: {}, exitCode: {}", getClass().getSimpleName(), exitCode);
+                    throw new StreamerRecordException(ErrorEnum.CMD_EXIT_CODE_UN_NORMAL, "Command exited abnormally", e);
                 } else {
-                    // 其他未知异常（原逻辑的兜底Exception）
-                    log.error("Unexpected command error, type: {}", getClass().getSimpleName(), e);
-                    throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR);
+                    // 普通IO异常（原逻辑的IOException场景）
+                    log.info("Command IO error, type: {}", getClass().getSimpleName());
+                    throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command execution failed", e);
                 }
+            } else {
+                // 其他未知异常（原逻辑的兜底Exception）
+                log.info("Unexpected command error, type: {}", getClass().getSimpleName());
+                throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command execution failed", e);
             }
         }
     }

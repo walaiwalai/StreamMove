@@ -1,131 +1,105 @@
 package com.sh.engine.processor.plugin.highlight;
 
-import com.sh.engine.model.highlight.core.HighlightMaskPlan;
-import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
-import com.sh.engine.model.highlight.core.OcrTextDetection;
-import com.sh.engine.model.highlight.core.ScoredVideoInterval;
-import com.sh.engine.processor.plugin.highlight.HighlightAdvertisementMaskDetector.AdvertisementClassificationResult;
-import com.sh.engine.processor.plugin.highlight.HighlightAdvertisementMaskDetector.AdvertisementDecision;
-import com.sh.engine.service.LlmService;
-import org.junit.Test;
-
+import com.sh.engine.service.OcrService;
+import com.sh.engine.model.highlight.VideoInterval;
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
+import com.sh.engine.model.highlight.core.*;
+import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import javax.imageio.ImageIO;
-import java.awt.Color;
-import java.awt.Graphics2D;
+import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Arrays;
-import java.util.Collections;
+import java.util.*;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 public class HighlightAdvertisementMaskDetectorTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    private HighlightAdvertisementMaskDetector detector;
+    private HighlightModelClient model;
+    private OcrService ocr;
+    private File work;
 
-    @Test
-    public void shouldBuildMaskFromTrustedOcrBoxesAndLlmCandidateIds() throws Exception {
-        File snapshot = Files.createTempFile("highlight-ad-mask-", ".png").toFile();
-        try {
-            ImageIO.write(createFrame(), "png", snapshot);
-            HighlightAdvertisementMaskDetector detector = new HighlightAdvertisementMaskDetector();
-            inject(detector, "frameExtractor", new FixedFrameExtractor(Files.readAllBytes(snapshot.toPath())));
-            inject(detector, "ocrClient", new FixedOcrClient());
-            inject(detector, "llmService", new AdvertisingLlmService());
-            inject(detector, "regionResolver", new AdvertisementRegionResolver());
+    @Before public void setup() throws Exception {
+        work = temporary.newFolder();
+        File image = temporary.newFile("frame.png");
+        BufferedImage pixels = new BufferedImage(400, 240, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = pixels.createGraphics();
+        graphics.setColor(Color.DARK_GRAY); graphics.fillRect(0, 0, 400, 240);
+        graphics.setColor(Color.WHITE); graphics.drawRect(15, 135, 125, 75); graphics.dispose();
+        assertTrue(ImageIO.write(pixels, "png", image));
+        FfmpegFrameExtractor frames = mock(FfmpegFrameExtractor.class);
+        when(frames.extract(any(File.class), anyInt(), eq("null")))
+                .thenReturn(new InMemoryVideoFrame(0, Files.readAllBytes(image.toPath())));
+        detector = new HighlightAdvertisementMaskDetector(); model = mock(HighlightModelClient.class); ocr = mock(OcrService.class);
+        inject("frameExtractor", frames); inject("ocrClient", ocr); inject("model", model);
+        inject("regionResolver", new AdvertisementRegionResolver());
+    }
 
-            ScoredVideoInterval interval = new ScoredVideoInterval(
-                    new File("P01.mp4"), 10, 40, 5, 1, 0, Collections.emptyList());
-            HighlightMaskPlan plan = detector.detect(
-                    Collections.singletonList(interval), snapshot.getParentFile());
+    @Test public void buildsMaskFromTrustedOcrBoundsAndModelIds() throws Exception {
+        supply(Arrays.asList(text("fixture keyboard", 28, 155, 72, 15), text("product model", 30, 183, 65, 15)));
+        reply("{\"advertisements\":[{\"candidateId\":\"F01-C001\",\"confidence\":0.98},{\"candidateId\":\"F01-C002\",\"confidence\":0.97}]}");
+        HighlightMaskPlan plan = detect(Collections.emptySet());
+        assertEquals(1, plan.getMasks().size());
+        assertTrue(plan.getMasks().get(0).getWidth() > .2);
+        assertTrue(plan.getMasks().get(0).getHeight() > .1);
+        assertTrue(new File(work, "advertisement-mask/validation.json").isFile());
+    }
 
-            assertEquals(1, plan.getMasks().size());
-            assertTrue(plan.getMasks().get(0).getWidth() > 0.2);
-            assertTrue(plan.getMasks().get(0).getHeight() > 0.1);
-        } finally {
-            Files.deleteIfExists(snapshot.toPath());
+    @Test public void confirmedIdentityCannotBecomeAdvertisingEvenWithHighModelConfidence() throws Exception {
+        supply(Arrays.asList(text("fixture player", 30, 30, 100, 15), text("keyboard offer", 28, 155, 72, 15)));
+        reply("{\"advertisements\":[{\"candidateId\":\"F01-C001\",\"confidence\":1},{\"candidateId\":\"F01-C002\",\"confidence\":0.99}]}");
+        HighlightMaskPlan plan = detect(Collections.singleton("fixture player"));
+        assertEquals(1, plan.getMasks().size());
+        for (HighlightMask mask : plan.getMasks()) {
+            assertFalse(new Rectangle((int)(mask.getX() * 400), (int)(mask.getY() * 240),
+                    (int)(mask.getWidth() * 400), (int)(mask.getHeight() * 240)).intersects(new Rectangle(30, 30, 100, 15)));
         }
     }
 
-    private BufferedImage createFrame() {
-        BufferedImage image = new BufferedImage(400, 240, BufferedImage.TYPE_INT_RGB);
-        Graphics2D graphics = image.createGraphics();
-        graphics.setColor(Color.DARK_GRAY);
-        graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
-        graphics.setColor(Color.WHITE);
-        graphics.drawRect(15, 135, 125, 75);
-        graphics.dispose();
-        return image;
+    @Test public void advertisingContainingANameDoesNotInheritIdentityProtection() throws Exception {
+        supply(Collections.singletonList(text("fixture player keyboard offer", 28, 155, 100, 15)));
+        reply("{\"advertisements\":[{\"candidateId\":\"F01-C001\",\"confidence\":0.99}]}");
+        assertFalse(detect(Collections.singleton("fixture player")).isEmpty());
     }
 
-    private void inject(Object target, String fieldName, Object value) throws Exception {
-        Field field = target.getClass().getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(target, value);
-    }
-
-    private static final class FixedFrameExtractor extends FfmpegFrameExtractor {
-        private final byte[] jpegData;
-
-        private FixedFrameExtractor(byte[] jpegData) {
-            this.jpegData = jpegData;
-        }
-
-        @Override
-        public InMemoryVideoFrame extract(File sourceVideo,
-                                          int timestampSeconds,
-                                          String cropExpression) {
-            return new InMemoryVideoFrame(timestampSeconds, jpegData);
+    @Test public void malformedModelEvidenceHasAnExplicitFailureAuditAndOptionalMaskFallback() throws Exception {
+        supply(Collections.singletonList(text("keyboard offer", 28, 155, 100, 15)));
+        for (String row : Arrays.asList("{\"candidateId\":\"unknown\",\"confidence\":1}",
+                "{\"candidateId\":\"F01-C001\",\"confidence\":\"1\"}", "{\"candidateId\":\"F01-C001\",\"confidence\":2}")) {
+            reply("{\"advertisements\":[" + row + "]}");
+            assertTrue(detect(Collections.emptySet()).isEmpty());
+            JSONObject audit = JSON.parseObject(new String(Files.readAllBytes(new File(work, "advertisement-mask/validation.json").toPath()),
+                    StandardCharsets.UTF_8));
+            assertEquals("mask_failed", audit.getString("state"));
         }
     }
 
-    private static final class FixedOcrClient extends HighlightOcrClient {
-        @Override
-        public List<List<OcrTextDetection>> recognizeBatch(List<byte[]> images, List<String> names) {
-            assertEquals(3, images.size());
-            List<List<OcrTextDetection>> result = new java.util.ArrayList<>();
-            for (int index = 0; index < images.size(); index++) { result.add(recognize(images.get(index), names.get(index))); }
-            return result;
-        }
-        @Override
-        public List<OcrTextDetection> recognize(byte[] jpegData, String fileName) {
-            return Arrays.asList(
-                    new OcrTextDetection("ROG 键盘", 0.98f,
-                            Arrays.asList(28, 155, 100, 155, 100, 170, 28, 170)),
-                    new OcrTextDetection("EV63", 0.96f,
-                            Arrays.asList(30, 183, 95, 183, 95, 198, 30, 198)));
-        }
+    private HighlightMaskPlan detect(Set<String> identities) {
+        return detector.detect(Collections.singletonList(new VideoInterval(new File("P01.mp4"), 10, 40)), work, identities);
     }
 
-    private static final class AdvertisingLlmService implements LlmService {
-        @Override
-        public boolean isEnabled() { return true; }
+    private OcrTextDetection text(String value, int x, int y, int width, int height) {
+        return new OcrTextDetection(value, .99f, Arrays.asList(x, y, x + width, y, x + width, y + height, x, y + height));
+    }
 
-        @Override
-        public com.alibaba.fastjson.JSONObject chat(List<dev.langchain4j.data.message.Content> content) {
-            throw new UnsupportedOperationException("Text-only test fixture");
-        }
+    private void supply(List<OcrTextDetection> rows) {
+        when(ocr.recognizeBatch(anyList(), anyList())).thenReturn(Arrays.asList(rows, rows, rows));
+    }
 
-        @Override
-        public <T> T chat(String prompt, Class<T> resultType) {
-            assertTrue(prompt.contains("ROG 键盘"));
-            AdvertisementClassificationResult result = new AdvertisementClassificationResult();
-            AdvertisementDecision first = new AdvertisementDecision();
-            first.setCandidateId("F01-C001");
-            first.setConfidence(0.98);
-            AdvertisementDecision second = new AdvertisementDecision();
-            second.setCandidateId("F01-C002");
-            second.setConfidence(0.97);
-            result.setAdvertisements(Arrays.asList(first, second));
-            return resultType.cast(result);
-        }
+    private void reply(String response) throws Exception {
+        when(model.request(anyList(), anyMap(), any(File.class), eq("advertisement_mask"), anyString()))
+                .thenReturn(JSON.parseObject(response));
+    }
 
-        @Override
-        public <T> CompletableFuture<T> chatAsync(String prompt, Class<T> resultType) {
-            return CompletableFuture.completedFuture(chat(prompt, resultType));
-        }
+    private void inject(String name, Object value) throws Exception {
+        Field field = detector.getClass().getDeclaredField(name); field.setAccessible(true); field.set(detector, value);
     }
 }

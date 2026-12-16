@@ -3,6 +3,7 @@ package com.sh.engine.service;
 import java.io.File;
 import java.io.OutputStream;
 import java.io.IOException;
+import java.util.Date;
 
 /**
  * OSS (Object Storage Service) Upload Service interface.
@@ -24,6 +25,15 @@ public interface OssUploadService {
      * @return the public HTTP URL of the uploaded file
      */
     String uploadAndGetUrl(File file, String key);
+
+    /** 禁止覆盖已有对象，校验长度和 SHA-256 后返回版本号，未启用版本控制时可为空。 */
+    String putImmutable(File file, String key, String sha256) throws IOException;
+
+    /** 为指定对象及可选版本生成临时 GET 地址。 */
+    String signDownload(String key, String versionId, Date expiration);
+
+    /** 按明确版本删除并核验，已不存在视为成功。 */
+    void deleteAndVerify(String key, String versionId) throws IOException;
 
     /**
      * 读取 OSS 中的图片，并转换为可上传的 data URL。

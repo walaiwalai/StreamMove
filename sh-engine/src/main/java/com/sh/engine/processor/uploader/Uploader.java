@@ -1,25 +1,25 @@
 package com.sh.engine.processor.uploader;
 
-import cn.hutool.core.io.FileUtil;
 import com.microsoft.playwright.Page;
 import com.sh.config.model.storage.FileStatusModel;
-import com.sh.config.repo.StreamerRepoService;
-import com.sh.engine.model.StreamerInfoHolder;
+import com.sh.engine.model.ffmpeg.ScreenshotCmd;
 import com.sh.engine.model.video.RemoteSeverVideo;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 
-import javax.annotation.Resource;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Paths;
+import cn.hutool.core.io.FileUtil;
 
 /**
  * @Author caiwen
  * @Date 2024 09 28 22 26
  **/
 public abstract class Uploader {
-    @Resource
-    private StreamerRepoService streamerRepoService;
+    private static final int COVER_TIMEOUT_SECONDS = 120;
+    private static final String COVER_SCALE = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
     @Value("${sh.account-save.path}")
     private String accountSavePath;
@@ -46,7 +46,20 @@ public abstract class Uploader {
      *
      * @return
      */
-    public abstract boolean upload(String recordPath) throws Exception;
+    public abstract boolean upload(UploadRequest request) throws Exception;
+
+    /** 单视频平台从交付文件提取封面，各平台保留独立目录以免并发覆盖。 */
+    protected File extractFirstFrameCover(String recordPath, File video) throws IOException {
+        File directory = new File(recordPath, getType() + "-cover");
+        Files.createDirectories(directory.toPath());
+        ScreenshotCmd screenshot = new ScreenshotCmd(video, directory, 0, 1, COVER_SCALE, 1, 1, true);
+        screenshot.execute(COVER_TIMEOUT_SECONDS);
+        File cover = new File(directory, FileUtil.getPrefix(video) + "#1.jpg");
+        if (!screenshot.isNormalExit() || !cover.isFile() || cover.length() == 0) {
+            throw new IOException("Cannot extract publication cover, video: " + video);
+        }
+        return cover;
+    }
 
     protected RemoteSeverVideo getUploadedVideo(String recordPath, File videoFile) {
         FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(recordPath);
@@ -55,15 +68,10 @@ public abstract class Uploader {
     }
 
     protected void saveUploadedVideo(String recordPath, RemoteSeverVideo remoteSeverVideo) {
-        String localFilePath = remoteSeverVideo.getLocalFilePath();
-
         FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(recordPath);
-        fileStatusModel.finishUpload(getType(), new File(remoteSeverVideo.getLocalFilePath()).getName(), remoteSeverVideo.getServerFileName());
+        File media = new File(remoteSeverVideo.getLocalFilePath());
+        fileStatusModel.finishUpload(getType(), media.getName(), remoteSeverVideo.getServerFileName(), media.length());
         fileStatusModel.writeSelfToFile(recordPath);
-
-        // 记录一下上传的视频流量
-        long fileSize = FileUtil.size(new File(localFilePath));
-        streamerRepoService.updateTrafficGB(StreamerInfoHolder.getCurStreamerName(), (float) fileSize / 1024 / 1024 / 1024);
     }
 
     /**

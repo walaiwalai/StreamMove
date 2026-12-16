@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.config.utils.EnvUtil;
 import com.sh.engine.task.ComputeTasks;
+import com.sh.engine.task.TaskType;
 import javax.annotation.Resource;
 import com.sh.engine.service.LlmService;
 import dev.langchain4j.data.message.AiMessage;
@@ -29,6 +30,8 @@ import java.util.concurrent.*;
 @Service
 @Slf4j
 public class LlmServiceImpl implements LlmService {
+    private static final int CAPACITY_WAIT_SECONDS = 30;
+    private final Semaphore localCapacity = new Semaphore(TaskType.LLM.getThreads());
     @Resource private ComputeTasks computeTasks;
 
     @Value("${langchain4j.open-ai.api-key:}")
@@ -40,8 +43,10 @@ public class LlmServiceImpl implements LlmService {
     @Value("${langchain4j.open-ai.model-name:}")
     private String modelName;
 
+    private static final String MULTIMODAL_FORMAT = "json_object";
     private ChatLanguageModel chatModel;
     private ChatLanguageModel multimodalModel;
+    private static final double MULTIMODAL_TEMPERATURE = 0.0;
 
     private static final ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(
             4, 8, 60L, TimeUnit.SECONDS,
@@ -60,9 +65,11 @@ public class LlmServiceImpl implements LlmService {
             OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
                     .apiKey(apiKey)
                     .baseUrl(baseUrl)
-                    .modelName(modelName);
+                    .modelName(modelName)
+                    .timeout(Duration.ofMinutes(10)).maxRetries(0);
             this.chatModel = builder.build();
-            this.multimodalModel = builder.timeout(Duration.ofMinutes(10)).maxRetries(0).build();
+            this.multimodalModel = builder.responseFormat(MULTIMODAL_FORMAT)
+                    .temperature(MULTIMODAL_TEMPERATURE).build();
             log.info("LlmService initialized, baseUrl: {}, model: {}", baseUrl, modelName);
         } catch (RuntimeException e) {
             log.warn("LLM client initialization failed, errorType: {}", e.getClass().getName());
@@ -81,13 +88,17 @@ public class LlmServiceImpl implements LlmService {
         if (chatModel == null) {
             throw new UnsupportedOperationException("LLM is not available: check langchain4j.open-ai configuration");
         }
-        log.info("LLM request, prompt:\n{}", prompt);
-
-        String response = chatModel.generate(prompt);
-
-        log.info("LLM response:\n{}", response);
-
-        return parseResponse(response, resultType);
+        boolean acquired = false;
+        try {
+            acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
+            if (!acquired) { throw new IllegalStateException("Local model capacity reached"); }
+            return parseResponse(chatModel.generate(prompt), resultType);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Local model admission interrupted", interrupted);
+        } finally {
+            if (acquired) { localCapacity.release(); }
+        }
     }
 
     @Override
@@ -100,10 +111,18 @@ public class LlmServiceImpl implements LlmService {
         if (content == null || content.isEmpty()) { throw new IllegalArgumentException("Missing model input"); }
         long started = System.nanoTime();
         Response<AiMessage> response;
+        boolean acquired = false;
         try {
+            acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
+            if (!acquired) { throw new IOException("Local model capacity reached"); }
             response = multimodalModel.generate(Collections.singletonList(UserMessage.from(content)));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Local model admission interrupted", interrupted);
         } catch (RuntimeException error) {
             throw new IOException("OpenAI-compatible model request failed", error);
+        } finally {
+            if (acquired) { localCapacity.release(); }
         }
         if (response == null || response.finishReason() != FinishReason.STOP || response.content() == null
                 || response.content().hasToolExecutionRequests() || StringUtils.isBlank(response.content().text())) {
@@ -114,6 +133,7 @@ public class LlmServiceImpl implements LlmService {
         result.put("requestId", UUID.randomUUID().toString());
         // SDK 0.35 的 Response 不暴露服务端模型名，不能把配置值当作实际响应模型。
         result.put("requestedModel", modelName);
+        result.put("responseFormat", MULTIMODAL_FORMAT);
         result.put("finishReason", response.finishReason().name());
         result.put("finalResponse", response.content().text());
         result.put("seconds", (System.nanoTime() - started) / 1_000_000_000.0);

@@ -2,6 +2,7 @@ package com.sh.engine.processor.recorder.stream;
 
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
+import com.sh.config.utils.DiskSpaceGuard;
 import com.sh.engine.constant.RecordConstant;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.ConnectionPool;
@@ -77,6 +78,7 @@ public class RangeVodDownloader {
 
         try {
             RemoteMetadata metadata = probe(sourceUrl);
+            DiskSpaceGuard.start(workDirectory.toPath(), Math.multiplyExact(metadata.totalLength, 2));
             RangeVodDownloadWorkspace workspace = RangeVodDownloadWorkspace.prepare(
                     workDirectory.toPath(), metadata.totalLength, CHUNK_SIZE_BYTES,
                     metadata.validator, metadata.sourceIdentity);
@@ -273,6 +275,7 @@ public class RangeVodDownloader {
         try (InputStream inputStream = body.byteStream();
              RandomAccessFile target = new RandomAccessFile(sourceFile.toFile(), "rw")) {
             target.seek(chunk.start);
+            DiskSpaceGuard.writing(sourceFile.getParent());
             while (written < chunk.length()) {
                 int readLength = (int) Math.min(buffer.length, chunk.length() - written);
                 int read = inputStream.read(buffer, 0, readLength);

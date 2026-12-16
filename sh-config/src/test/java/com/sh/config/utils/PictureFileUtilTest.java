@@ -1,6 +1,9 @@
 package com.sh.config.utils;
 
 import org.junit.Test;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
+import java.io.File;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -15,6 +18,53 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class PictureFileUtilTest {
+
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void highlightHeaderLeavesTheEntireGameAreaTransparent() throws IOException {
+        File file = temporary.newFile("header.png");
+        PictureFileUtil.createHeaderCaption("英雄联盟｜fixture：连续操作", 1080, 1920, 352, file);
+        BufferedImage image = ImageIO.read(file);
+        int textPixels = 0;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int alpha = image.getRGB(x, y) >>> 24;
+                if (y >= 352) { assertEquals(0, alpha); }
+                else if (alpha > 200) { textPixels++; }
+            }
+        }
+        assertTrue(textPixels > 100);
+    }
+
+    @Test public void longVideoCoverUsesThreeReadableWhiteLines() throws IOException {
+        File imageFile = temporary.newFile("title.png");
+        PictureFileUtil.createTextWithVeil("TES-369-local 2026-12-04-18-06-10 直播精彩片段",
+                1080, 1920, 1920 / 13, imageFile);
+        BufferedImage image = ImageIO.read(imageFile);
+        boolean[] whiteRows = new boolean[image.getHeight()];
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                Color pixel = new Color(image.getRGB(x, y), true);
+                if (pixel.getAlpha() > 200 && pixel.getRed() > 200
+                        && pixel.getGreen() > 200 && pixel.getBlue() > 200) {
+                    assertTrue(x >= 60 && x < 1020);
+                    whiteRows[y] = true;
+                }
+            }
+        }
+        int bands = 0, first = -1, previous = -20;
+        for (int y = 0; y < whiteRows.length; y++) {
+            if (!whiteRows[y]) { continue; }
+            if (y - previous > 10) {
+                if (first >= 0) { assertTrue(previous - first >= 40); }
+                bands++;
+                first = y;
+            }
+            previous = y;
+        }
+        assertTrue(previous - first >= 40);
+        assertEquals(3, bands);
+    }
 
     @Test
     public void rendersStreamerNameAtCenterOfOssCover() throws IOException {

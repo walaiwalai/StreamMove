@@ -9,6 +9,7 @@ import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.model.storage.FileStatusModel;
 import com.sh.engine.constant.RecordConstant;
+import com.sh.engine.constant.UploadPlatformEnum;
 import com.sh.message.service.MsgSendService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
@@ -33,7 +34,6 @@ import java.util.concurrent.TimeUnit;
 public class FileCleanWorker extends ProcessWorker {
     private static final String STATUS_FILE_NAME = "fileStatus.json";
     private static final int DEFAULT_KEEP_HIGHLIGHT_HOURS = 6;
-    private static final int DEFAULT_DELETE_FAILED_HOURS = 24;
 
     @Override
     protected void executeJob(JobExecutionContext jobExecutionContext) {
@@ -42,80 +42,50 @@ public class FileCleanWorker extends ProcessWorker {
 
     private void clear() {
         StatusManager statusManager = SpringUtil.getBean(StatusManager.class);
-        MsgSendService msgSendService = SpringUtil.getBean(MsgSendService.class);
-        CleanupThreshold threshold = resolveThreshold(SpringUtil.getBean(CommonParamCache.class));
+        MsgSendService messages = SpringUtil.getBean(MsgSendService.class);
         long now = System.currentTimeMillis();
-
-        List<File> streamerFiles = listRecordDir();
-        for (File streamerFile : streamerFiles) {
-            Collection<File> statusFiles = FileUtils.listFiles(streamerFile, new NameFileFilter(STATUS_FILE_NAME),
+        for (File streamer : listRecordDir()) {
+            Collection<File> statuses = FileUtils.listFiles(streamer, new NameFileFilter(STATUS_FILE_NAME),
                     DirectoryFileFilter.INSTANCE);
-            for (File statusFile : statusFiles) {
-                File recordDir = statusFile.getParentFile();
-                String curRecordPath = recordDir.getAbsolutePath();
-                String streamerName = statusFile.getParentFile().getParentFile().getName();
-                try {
-                    if (statusManager.isPathOccupied(curRecordPath, streamerName)) {
-                        log.info("Record path is occupied, skip cleaning: {}", curRecordPath);
-                        continue;
-                    }
-
-                    StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(streamerName);
-                    if (streamerConfig == null) {
-                        log.warn("Streamer config not found for name: {}, skip deleting {}",
-                                streamerName, curRecordPath);
-                        continue;
-                    }
-                    List<String> uploadPlatforms = streamerConfig.getUploadPlatforms();
-                    if (uploadPlatforms == null || uploadPlatforms.isEmpty()) {
-                        log.info("No upload platforms configured for streamer: {}, skip deleting {}",
-                                streamerName, curRecordPath);
-                        continue;
-                    }
-                    FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(curRecordPath);
-                    if (fileStatusModel == null) {
-                        log.warn("Failed to load fileStatus.json from: {}, skip deleting", curRecordPath);
-                        continue;
-                    }
-
-                    List<String> unfinishedPlatforms = findUnfinishedPlatforms(
-                            uploadPlatforms, fileStatusModel);
-                    boolean allPost = unfinishedPlatforms.isEmpty();
-                    long referenceTime = fileStatusModel.getEarliestPostFailureTime(
-                            unfinishedPlatforms);
-                    if (referenceTime <= 0) {
-                        // 旧 fileStatus.json 没有失败时间。首次观察到未完成状态时开始计时，
-                        // 避免升级后立即删除已有录像。
-                        for (String platform : unfinishedPlatforms) {
-                            fileStatusModel.failPost(platform, now);
-                        }
-                        fileStatusModel.writeSelfToFile(curRecordPath);
-                        referenceTime = now;
-                    }
-                    long failedAgeMillis = Math.max(0L, now - referenceTime);
-                    CleanupAction action = decideCleanupAction(allPost, failedAgeMillis,
-                            threshold.keepHighlightMillis, threshold.deleteFailedMillis);
-
-                    if (action == CleanupAction.DELETE_SUCCEEDED) {
-                        log.info("All platforms uploaded, delete record directory: {}", curRecordPath);
-                        FileUtils.deleteDirectory(recordDir);
-                    } else if (action == CleanupAction.KEEP_HIGHLIGHT_ONLY) {
-                        keepHighlightAndStatusOnly(recordDir);
-                        log.warn("Upload has been incomplete for over {} hours; only {} is retained, "
-                                        + "path: {}, unfinished platforms: {}",
-                                threshold.keepHighlightHours, RecordConstant.HL_VIDEO,
-                                curRecordPath, unfinishedPlatforms);
-                    } else if (action == CleanupAction.DELETE_FAILED) {
-                        warnBeforeDeletingFailedDirectory(msgSendService, streamerName,
-                                curRecordPath, unfinishedPlatforms, threshold.deleteFailedHours);
-                        log.warn("Delete upload-failed directory after {} hours: {}",
-                                threshold.deleteFailedHours, curRecordPath);
-                        FileUtils.deleteDirectory(recordDir);
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to clean record path: {}", curRecordPath, e);
-                }
+            for (File status : statuses) {
+                try { cleanRecord(status, statusManager, messages, now); }
+                catch (Exception error) { log.error("Failed to clean record path: {}", status.getParent(), error); }
             }
+        }
+    }
+
+    /** 已完成目录直接按本地进度删除；仅未完成目录需要 Redis 中的保留参数。 */
+    private void cleanRecord(File statusFile, StatusManager statusManager, MsgSendService messages, long now)
+            throws IOException {
+        File directory = statusFile.getParentFile();
+        String path = directory.getAbsolutePath();
+        String streamer = directory.getParentFile().getName();
+        if (statusManager.isPathOccupied(path, streamer)) { return; }
+        StreamerConfig config = ConfigFetcher.getStreamerInfoByName(streamer);
+        if (config == null || config.getUploadPlatforms() == null || config.getUploadPlatforms().isEmpty()) { return; }
+        FileStatusModel status = FileStatusModel.loadFromFile(path);
+        if (status == null) {
+            log.warn("File status unavailable, retain record path: {}", path);
+            return;
+        }
+        List<String> unfinished = findUnfinishedPlatforms(config.getUploadPlatforms(), status);
+        if (unfinished.isEmpty()) {
+            FileUtils.deleteDirectory(directory);
+            return;
+        }
+        CleanupThreshold threshold = resolveThreshold(SpringUtil.getBean(CommonParamCache.class));
+        long reference = status.getEarliestPostFailureTime(unfinished);
+        if (reference <= 0) {
+            for (String platform : unfinished) { status.failPost(platform, now); }
+            status.writeSelfToFile(path);
+            reference = now;
+        }
+        long age = Math.max(0, now - reference);
+        if (age >= threshold.deleteFailedMillis) {
+            warnBeforeDeletingFailedDirectory(messages, streamer, path, unfinished, threshold.deleteFailedHours);
+            FileUtils.deleteDirectory(directory);
+        } else if (age >= threshold.keepHighlightMillis && unfinished.stream().allMatch(UploadPlatformEnum::isHighlightOnly)) {
+            keepHighlightAndStatusOnly(directory);
         }
     }
 
@@ -148,23 +118,11 @@ public class FileCleanWorker extends ProcessWorker {
         return unfinishedPlatforms;
     }
 
-    static CleanupAction decideCleanupAction(boolean allPost,
-                                             long failedAgeMillis,
-                                             long keepHighlightMillis,
-                                             long deleteFailedMillis) {
-        if (allPost) {
-            return CleanupAction.DELETE_SUCCEEDED;
-        }
-        if (failedAgeMillis >= deleteFailedMillis) {
-            return CleanupAction.DELETE_FAILED;
-        }
-        if (failedAgeMillis >= keepHighlightMillis) {
-            return CleanupAction.KEEP_HIGHLIGHT_ONLY;
-        }
-        return CleanupAction.KEEP_ALL;
-    }
-
     static void keepHighlightAndStatusOnly(File recordDir) throws IOException {
+        File highlight = new File(recordDir, RecordConstant.HL_VIDEO);
+        if (!highlight.isFile() || highlight.length() <= 0) {
+            return;
+        }
         File[] children = recordDir.listFiles();
         if (children == null) {
             return;
@@ -173,6 +131,9 @@ public class FileCleanWorker extends ProcessWorker {
             String name = child.getName();
             if (child.isFile() && (RecordConstant.HL_VIDEO.equals(name)
                     || STATUS_FILE_NAME.equals(name))) {
+                continue;
+            }
+            if (child.isDirectory() && RecordConstant.RECORD_METADATA_DIRECTORY.equals(name)) {
                 continue;
             }
             if (child.isDirectory()) {
@@ -187,9 +148,7 @@ public class FileCleanWorker extends ProcessWorker {
         int keepHours = positiveOrDefault(commonParamCache.getInt(
                 CommonParamKey.FAILED_UPLOAD_KEEP_HIGHLIGHT_HOURS, DEFAULT_KEEP_HIGHLIGHT_HOURS),
                 DEFAULT_KEEP_HIGHLIGHT_HOURS);
-        int deleteHours = positiveOrDefault(commonParamCache.getInt(
-                CommonParamKey.FAILED_UPLOAD_DELETE_HOURS, DEFAULT_DELETE_FAILED_HOURS),
-                DEFAULT_DELETE_FAILED_HOURS);
+        int deleteHours = commonParamCache.failedUploadHours();
         if (deleteHours <= keepHours) {
             log.warn("failedUploadDeleteHours ({}) must be greater than "
                     + "failedUploadKeepHighlightHours ({}); use {} hours instead",
@@ -221,21 +180,12 @@ public class FileCleanWorker extends ProcessWorker {
         }
     }
 
-    enum CleanupAction {
-        KEEP_ALL,
-        KEEP_HIGHLIGHT_ONLY,
-        DELETE_SUCCEEDED,
-        DELETE_FAILED
-    }
-
     private static class CleanupThreshold {
-        private final int keepHighlightHours;
         private final int deleteFailedHours;
         private final long keepHighlightMillis;
         private final long deleteFailedMillis;
 
         private CleanupThreshold(int keepHighlightHours, int deleteFailedHours) {
-            this.keepHighlightHours = keepHighlightHours;
             this.deleteFailedHours = deleteFailedHours;
             this.keepHighlightMillis = TimeUnit.HOURS.toMillis(keepHighlightHours);
             this.deleteFailedMillis = TimeUnit.HOURS.toMillis(deleteFailedHours);

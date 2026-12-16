@@ -1,7 +1,7 @@
 package com.sh.schedule;
 
+import com.sh.config.configuration.DriverMode;
 import com.sh.schedule.registry.ProcessWorkerRegister;
-import com.sh.config.utils.EnvUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.quartz.CronExpression;
 import org.springframework.context.ApplicationListener;
@@ -19,16 +19,14 @@ import java.util.ServiceLoader;
  * @date 2023/1/25 9:54
  */
 @Component
+@DriverMode
 @Slf4j
 public class ProcessWorkerRegistryManager implements ApplicationListener<ContextRefreshedEvent> {
     @Resource
-    StreamerRecordProcessScheduler streamerRecordProcessScheduler;
+    private StreamerRecordProcessScheduler streamerRecordProcessScheduler;
 
     @Override
     public void onApplicationEvent(ContextRefreshedEvent event) {
-        if (EnvUtil.isTaskMode()) {
-            return;
-        }
         if (event.getApplicationContext().getParent() == null) {
             init();
         }

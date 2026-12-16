@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin;
 
+import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.model.storage.FileStatusModel;
 import com.sh.config.utils.DateUtil;
 import com.sh.config.utils.VideoFileUtil;
@@ -55,19 +56,20 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
             } else {
                 // 获取当前视频的时长信息
                 VideoDurationDetectCmd videoDurationDetectCmd = new VideoDurationDetectCmd(videoFile.getAbsolutePath());
+                VideoSizeDetectCmd videoSizeDetectCmd = new VideoSizeDetectCmd(videoFile.getAbsolutePath());
                 try {
                     videoDurationDetectCmd.execute(60 * 5);
-                } catch (Exception e) {
-                    // ffprobe执行失败，多半是视频下载不完整，删除损坏的文件
-                    log.warn("Failed to detect video duration, likely incomplete download. Deleting file: {}", videoFile.getAbsolutePath(), e);
-                    videoFile.delete();
-                    metaMap.remove(name);
-                    continue;
+                    if (!videoDurationDetectCmd.isNormalExit() || !(videoDurationDetectCmd.getDurationSeconds() > 0)) {
+                        return false;
+                    }
+                    videoSizeDetectCmd.execute(60 * 5);
+                    if (!videoSizeDetectCmd.isNormalExit()) { return false; }
+                } catch (StreamerRecordException error) {
+                    if (Thread.currentThread().isInterrupted()) { throw error; }
+                    log.warn("Media probe failed, retaining recording: {}", videoFile, error);
+                    return false;
                 }
                 videoDuration = (int) videoDurationDetectCmd.getDurationSeconds();
-
-                VideoSizeDetectCmd videoSizeDetectCmd = new VideoSizeDetectCmd(videoFile.getAbsolutePath());
-                videoSizeDetectCmd.execute(60 * 5);
 
                 long videoStartTimestamp = baseTimestamp + cumulativeTime;
                 long videoEndTimeStamp = videoStartTimestamp + (long) videoDuration;

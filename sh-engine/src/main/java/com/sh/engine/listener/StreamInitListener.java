@@ -1,6 +1,7 @@
 package com.sh.engine.listener;
 
 import com.alibaba.fastjson.JSON;
+import com.sh.config.configuration.DriverMode;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.utils.EnvUtil;
@@ -17,14 +18,12 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Component
+@DriverMode
 public class StreamInitListener implements ApplicationListener<ApplicationReadyEvent> {
 
     @Override
     public void onApplicationEvent(ApplicationReadyEvent applicationReadyEvent) {
         printInitInfo();
-        if (EnvUtil.isTaskMode()) {
-            return;
-        }
         initUploader();
     }
 

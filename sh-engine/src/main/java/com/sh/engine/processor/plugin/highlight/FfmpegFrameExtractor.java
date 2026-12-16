@@ -1,9 +1,12 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import org.apache.commons.exec.LogOutputStream;
+import java.util.regex.MatchResult;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.output.NullOutputStream;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
@@ -22,13 +25,139 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import com.sh.engine.model.ffmpeg.MediaCmd;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 通用 FFmpeg 内存取帧器，支持指定时间单帧和固定间隔连续帧。
+ * 统一使用 FFmpeg 输出内存单帧、粗扫关键帧和带时间戳的本地证据帧。
  */
 @Component
 @Slf4j
 public class FfmpegFrameExtractor {
+    public static final class EvidenceFrame {
+        private final double pts;
+        private final File image;
+
+        private EvidenceFrame(double pts, File image) {
+            this.pts = pts;
+            this.image = image;
+        }
+
+        public double getPts() {
+            return pts;
+        }
+
+        public File getImage() {
+            return image;
+        }
+    }
+
+    /** 取出本地精审所需的画面并保留解码时间戳。 */
+    public List<EvidenceFrame> evidence(
+            File video, double from, double to, double interval, File directory) {
+        if (video == null
+                || !video.isFile()
+                || !Double.isFinite(from)
+                || !Double.isFinite(to)
+                || !Double.isFinite(interval)
+                || from < 0
+                || to <= from
+                || interval < MIN_EVIDENCE_INTERVAL_SECONDS
+                || to - from > MAX_EVIDENCE_WINDOW_SECONDS) {
+            throw new IllegalArgumentException("Invalid local evidence interval");
+        }
+        acquirePermit();
+        File log = new File(directory, "frames.log");
+        try {
+            Files.createDirectories(directory.toPath());
+            File[] previous =
+                    directory.listFiles((dir, name) -> name.matches("evidence-[0-9]{5}\\.jpg"));
+            if (previous != null) {
+                for (File file : previous) {
+                    Files.delete(file.toPath());
+                }
+            }
+            try (OutputStream errors = Files.newOutputStream(log.toPath())) {
+                MediaCmd command =
+                        new MediaCmd(
+                                evidenceArguments(video, from, to, interval, directory),
+                                NullOutputStream.NULL_OUTPUT_STREAM,
+                                errors);
+                command.execute(EVIDENCE_TIMEOUT_SECONDS);
+                if (!command.isNormalExit()) {
+                    throw new IOException("Local evidence extraction timed out");
+                }
+            }
+            return evidenceMapping(log, directory, from);
+        } catch (IOException error) {
+            throw analysisError("Cannot extract local evidence", error);
+        } finally {
+            FFMPEG_PERMITS.release();
+        }
+    }
+
+    /** 证据取帧使用 select 保留真实 PTS，不能用固定 fps 桶伪造时间戳。 */
+    private static List<String> evidenceArguments(
+            File video, double from, double to, double interval, File directory) {
+        String length = String.format(Locale.ROOT, "%.6f", to - from);
+        return Arrays.asList(
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-y",
+                "-xerror",
+                "-ss",
+                String.format(Locale.ROOT, "%.6f", from),
+                "-t",
+                length,
+                "-i",
+                video.toString(),
+                "-an",
+                "-vf",
+                "trim=duration="
+                        + length
+                        + ",select='isnan(prev_selected_t)+gte(t-prev_selected_t,"
+                        + interval
+                        + ")',scale='min(1920,iw)':-2,showinfo",
+                "-fps_mode",
+                "vfr",
+                "-q:v",
+                "4",
+                new File(directory, "evidence-%05d.jpg").toString());
+    }
+
+    /** showinfo 中的解码 PTS 必须与实际输出图片逐一对应，缺帧即失败。 */
+    private static List<EvidenceFrame> evidenceMapping(File log, File directory, double from)
+            throws IOException {
+        String text = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
+        Matcher matches = FRAME_PTS.matcher(text);
+        List<EvidenceFrame> result = new ArrayList<>();
+        while (matches.find()) {
+            int index = Integer.parseInt(matches.group(1));
+            double pts = from + Double.parseDouble(matches.group(2));
+            File image =
+                    new File(directory, String.format(Locale.ROOT, "evidence-%05d.jpg", index + 1));
+            if (index != result.size() || !Double.isFinite(pts) || !image.isFile()) {
+                throw new IOException("Evidence PTS/image mapping is incomplete");
+            }
+            result.add(new EvidenceFrame(pts, image));
+        }
+        if (result.isEmpty()) {
+            throw new IOException("No decodable evidence frames");
+        }
+        return result;
+    }
+
+    private static final Pattern FRAME_PTS = Pattern.compile("\\bn:\\s*([0-9]+).*?pts_time:([-0-9.eE+]+)");
+    private static final double MIN_EVIDENCE_INTERVAL_SECONDS = .2;
+    private static final int MAX_EVIDENCE_WINDOW_SECONDS = 200;
+    private static final int EVIDENCE_TIMEOUT_SECONDS = 120;
     private static final int FRAME_EXTRACTION_TIMEOUT_SECONDS = 60;
     private static final int READER_FINISH_TIMEOUT_SECONDS = 30;
     private static final int ACCURATE_SEEK_PRE_ROLL_SECONDS = 5;
@@ -36,69 +165,92 @@ public class FfmpegFrameExtractor {
     private static final int JPEG_START_MARKER = 0xD8;
     private static final int JPEG_END_MARKER = 0xD9;
     private static final int MARKER_PREFIX = 0xFF;
+    private static final int FRAME_PIPE_BUFFER_BYTES = 64 * 1024;
     private static final int MAX_FRAME_BYTES = 10 * 1024 * 1024;
     private static final Semaphore FFMPEG_PERMITS = new Semaphore(2, true);
 
-    /**
-     * 流式抽取视频区域。调用方消费速度较慢时，FFmpeg 会通过管道自然背压。
-     *
-     * @param sourceVideo 源视频
-     * @param intervalSeconds 采样间隔秒数
-     * @param cropExpression FFmpeg crop 过滤器
-     * @param timeoutSeconds 整个 FFmpeg 进程超时
-     * @param frameConsumer 内存帧消费者
-     * @return 实际输出的帧数
-     */
-    public int stream(File sourceVideo,
-                      int intervalSeconds,
-                      String cropExpression,
-                      long timeoutSeconds,
-                      FrameConsumer frameConsumer) {
-        validate(sourceVideo, intervalSeconds, cropExpression, timeoutSeconds, frameConsumer);
+    /** 每个时间桶最多选一张实际关键帧，稀疏 GOP 不补帧，保留原始展示时间。 */
+    public int streamKeyFrames(File video, int interval, String filter, long timeout,
+                               FrameConsumer consumer) {
+        if (video == null || !video.isFile() || interval <= 0 || timeout <= 0
+                || StringUtils.isBlank(filter) || consumer == null) {
+            throw new IllegalArgumentException("Invalid keyframe stream arguments");
+        }
         acquirePermit();
         try {
             return streamWithPermit(
-                    sourceVideo, intervalSeconds, cropExpression, timeoutSeconds, frameConsumer, false);
+                    keyFrameArguments(video, interval, filter), timeout, consumer, new KeyFrameTimes());
         } finally {
             FFMPEG_PERMITS.release();
         }
     }
 
-    /** 粗扫仅解码关键帧，输出秒数是采样桶位置；局部审片使用 extract 精确取帧。 */
-    public int streamKeyFrames(File video, int interval, String filter, long timeout,
-                               FrameConsumer consumer) {
-        validate(video, interval, filter, timeout, consumer);
-        acquirePermit();
-        try {
-            return streamWithPermit(video, interval, filter, timeout, consumer, true);
-        } finally {
-            FFMPEG_PERMITS.release();
+    /** FFmpeg 的两个输出流由现有命令执行器分别读取，按 showinfo 序号与 JPEG 一一配对。 */
+    private static final class KeyFrameTimes extends LogOutputStream {
+        private static final int MAX_PENDING_TIMES = 128;
+        private final ArrayBlockingQueue<MatchResult> timestamps = new ArrayBlockingQueue<>(MAX_PENDING_TIMES);
+
+        @Override
+        protected void processLine(String line, int level) {
+            Matcher match = FRAME_PTS.matcher(line);
+            if (match.find()) {
+                timestamps.add(match.toMatchResult());
+            }
+        }
+
+        private double next(int index) throws IOException {
+            try {
+                MatchResult match = timestamps.poll(READER_FINISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                if (match == null || Integer.parseInt(match.group(1)) != index) {
+                    throw new IOException("Missing keyframe timestamp at index " + index);
+                }
+                return Double.parseDouble(match.group(2));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while reading keyframe time", error);
+            }
         }
     }
 
-    private int streamWithPermit(File sourceVideo,
-                                 int intervalSeconds,
-                                 String cropExpression,
-                                 long timeoutSeconds,
-                                 FrameConsumer frameConsumer, boolean keyFramesOnly) {
-        Process process = startProcess(sourceVideo, intervalSeconds, cropExpression, keyFramesOnly);
+    /** JPEG 流只负责消费帧，进程执行、超时和退出检查复用 AbstractCmd。 */
+    private int streamWithPermit(List<String> arguments, long timeoutSeconds,
+                                 FrameConsumer frameConsumer, KeyFrameTimes times) {
         ThreadPoolExecutor readerExecutor = createReaderExecutor();
-        Future<Integer> readerFuture = readerExecutor.submit(
-                () -> readFrames(process.getInputStream(), intervalSeconds, frameConsumer));
-        try {
-            awaitProcess(process, timeoutSeconds, sourceVideo);
-            return readerFuture.get(READER_FINISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw analysisError("interrupted while streaming frames: " + sourceVideo, e);
-        } catch (ExecutionException e) {
-            throw analysisError("cannot read FFmpeg frame stream: " + sourceVideo, e.getCause());
-        } catch (TimeoutException e) {
-            throw analysisError("timeout while finishing FFmpeg frame reader: " + sourceVideo, e);
+        try (PipedInputStream input = new PipedInputStream(FRAME_PIPE_BUFFER_BYTES);
+                PipedOutputStream output = new PipedOutputStream(input)) {
+            MediaCmd command = new MediaCmd(arguments, output,
+                    times == null ? NullOutputStream.NULL_OUTPUT_STREAM : times);
+            Future<Integer> reader = readerExecutor.submit(() -> {
+                try { return readFrames(input, frameConsumer, times); }
+                catch (IOException | RuntimeException error) {
+                    command.killProcess();
+                    throw error;
+                }
+            });
+            try {
+                command.execute(timeoutSeconds);
+                output.close();
+                if (!command.isNormalExit()) {
+                    throw analysisError("FFmpeg frame stream timed out", null);
+                }
+                int count = reader.get(READER_FINISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                if (times != null && !times.timestamps.isEmpty()) {
+                    throw new IOException("Keyframe timestamp without corresponding image");
+                }
+                return count;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw analysisError("Frame reader interrupted", error);
+            } catch (ExecutionException | TimeoutException error) {
+                throw analysisError("Cannot finish FFmpeg frame reader", error);
+            } finally {
+                command.killProcess();
+                reader.cancel(true);
+            }
+        } catch (IOException error) {
+            throw analysisError("Cannot consume FFmpeg frame stream", error);
         } finally {
-            readerFuture.cancel(true);
             readerExecutor.shutdownNow();
-            process.destroyForcibly();
         }
     }
 
@@ -164,75 +316,49 @@ public class FfmpegFrameExtractor {
                               int timestampSeconds,
                               String cropExpression,
                               int preRollSeconds) {
-        Process process = startSingleFrameProcess(
-                sourceVideo, timestampSeconds, cropExpression, preRollSeconds);
-        ThreadPoolExecutor readerExecutor = createReaderExecutor();
-        Future<byte[]> readerFuture = readerExecutor.submit(
-                () -> readSingleFrame(process.getInputStream()));
+        List<InMemoryVideoFrame> frames = new ArrayList<>(1);
         try {
-            awaitProcess(process, FRAME_EXTRACTION_TIMEOUT_SECONDS, sourceVideo);
-            return readerFuture.get(READER_FINISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw analysisError("interrupted while extracting frame: " + sourceVideo, e);
-        } catch (ExecutionException e) {
-            throw analysisError("cannot read FFmpeg frame: " + sourceVideo, e.getCause());
-        } catch (TimeoutException e) {
-            throw analysisError("timeout while reading FFmpeg frame: " + sourceVideo, e);
-        } catch (RuntimeException e) {
-            return null;
-        } finally {
-            readerFuture.cancel(true);
-            readerExecutor.shutdownNow();
-            process.destroyForcibly();
+            streamWithPermit(singleFrameArguments(sourceVideo, timestampSeconds,
+                    cropExpression, preRollSeconds), FRAME_EXTRACTION_TIMEOUT_SECONDS, frames::add, null);
+            return frames.isEmpty() ? null : frames.get(0).getJpegData();
+        } catch (StreamerRecordException error) {
+            if (error.getErrorEnum() == ErrorEnum.CMD_EXIT_CODE_UN_NORMAL) {
+                return null;
+            }
+            throw error;
         }
     }
 
-    private Process startProcess(File sourceVideo,
-                                 int intervalSeconds,
-                                 String cropExpression, boolean keyFramesOnly) {
-        List<String> command = new ArrayList<>(Arrays.asList(
-                "ffmpeg", "-hide_banner", "-loglevel", "error"));
-        if (keyFramesOnly) {
-            command.addAll(Arrays.asList("-skip_frame", "nokey"));
-        }
-        command.addAll(Arrays.asList(
-                "-i", sourceVideo.getAbsolutePath(), "-an",
-                "-vf", String.format(Locale.ROOT, "fps=1/%d,%s", intervalSeconds, cropExpression),
-                "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"));
-        try {
-            return new ProcessBuilder(command)
-                    .redirectError(ProcessBuilder.Redirect.INHERIT)
-                    .start();
-        } catch (IOException e) {
-            throw analysisError("cannot start FFmpeg frame stream: " + sourceVideo, e);
-        }
+    /** 只解关键帧。按时间桶选择，避免 fps 滤镜在长 GOP 中复制同一画面。 */
+    private List<String> keyFrameArguments(File video, int interval, String filter) {
+        String sampling = String.format(Locale.ROOT,
+                "select='isnan(prev_selected_t)+gt(floor(t/%1$d),floor(prev_selected_t/%1$d))',%2$s,showinfo=checksum=0",
+                interval, filter);
+        return Arrays.asList("ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-xerror",
+                "-skip_frame", "nokey", "-i", video.getAbsolutePath(), "-an", "-vf", sampling,
+                "-fps_mode", "passthrough", "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1");
     }
 
-    private Process startSingleFrameProcess(File sourceVideo,
+    /** 单帧 seek 和过滤器使用独立参数传递，不经过 shell。 */
+    private List<String> singleFrameArguments(File sourceVideo,
                                             int timestampSeconds,
                                             String cropExpression,
                                             int preRollSeconds) {
         int inputSeekSecond = Math.max(0, timestampSeconds - preRollSeconds);
         int outputSeekSecond = timestampSeconds - inputSeekSecond;
-        List<String> command = new ArrayList<>();
-        command.addAll(Arrays.asList(
-                "ffmpeg", "-hide_banner", "-loglevel", "error",
+        List<String> arguments = new ArrayList<>(
+                        Arrays.asList(
+                "ffmpeg",
+                                "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-ss", String.valueOf(inputSeekSecond), "-accurate_seek",
                 "-i", sourceVideo.getAbsolutePath()));
         if (outputSeekSecond > 0) {
-            command.addAll(Arrays.asList("-ss", String.valueOf(outputSeekSecond)));
+            arguments.addAll(Arrays.asList("-ss", String.valueOf(outputSeekSecond)));
         }
-        command.addAll(Arrays.asList(
+        arguments.addAll(Arrays.asList(
                 "-an", "-vf", cropExpression, "-frames:v", "1", "-q:v", "5",
                 "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"));
-        try {
-            return new ProcessBuilder(command)
-                    .redirectError(ProcessBuilder.Redirect.INHERIT)
-                    .start();
-        } catch (IOException e) {
-            throw analysisError("cannot start FFmpeg frame extraction: " + sourceVideo, e);
-        }
+        return arguments;
     }
 
     private ThreadPoolExecutor createReaderExecutor() {
@@ -243,21 +369,14 @@ public class FfmpegFrameExtractor {
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
-    private byte[] readSingleFrame(InputStream inputStream) throws IOException {
-        try (InputStream stream = inputStream) {
-            return readNextJpeg(stream);
-        }
-    }
-
     private int readFrames(InputStream inputStream,
-                           int intervalSeconds,
-                           FrameConsumer frameConsumer) throws IOException {
+                           FrameConsumer frameConsumer, KeyFrameTimes times) throws IOException {
         int frameIndex = 0;
         try (InputStream stream = inputStream) {
             byte[] jpegData;
             while ((jpegData = readNextJpeg(stream)) != null) {
-                frameConsumer.accept(new InMemoryVideoFrame(
-                        frameIndex * intervalSeconds, jpegData));
+                double pts = times == null ? 0 : times.next(frameIndex);
+                frameConsumer.accept(new InMemoryVideoFrame(pts, jpegData));
                 frameIndex++;
             }
         }
@@ -293,30 +412,6 @@ public class FfmpegFrameExtractor {
             throw new IOException("incomplete JPEG frame from FFmpeg output");
         }
         return null;
-    }
-
-    private void awaitProcess(Process process,
-                              long timeoutSeconds,
-                              File sourceVideo) throws InterruptedException {
-        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            throw analysisError("FFmpeg frame stream timeout: " + sourceVideo, null);
-        }
-        if (process.exitValue() != 0) {
-            throw analysisError("FFmpeg frame stream failed: " + sourceVideo, null);
-        }
-    }
-
-    private void validate(File sourceVideo,
-                          int intervalSeconds,
-                          String cropExpression,
-                          long timeoutSeconds,
-                          FrameConsumer frameConsumer) {
-        if (sourceVideo == null || !sourceVideo.isFile()
-                || intervalSeconds <= 0 || timeoutSeconds <= 0
-                || StringUtils.isBlank(cropExpression) || frameConsumer == null) {
-            throw new IllegalArgumentException("invalid FFmpeg frame stream arguments");
-        }
     }
 
     private void acquirePermit() {

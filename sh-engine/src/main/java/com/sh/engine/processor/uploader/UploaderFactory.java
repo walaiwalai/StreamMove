@@ -1,6 +1,9 @@
 package com.sh.engine.processor.uploader;
 
 import com.google.common.collect.Maps;
+import com.sh.config.exception.ErrorEnum;
+import com.sh.config.exception.StreamerRecordException;
+import lombok.extern.slf4j.Slf4j;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.model.storage.FileStatusModel;
 import com.sh.config.utils.DateUtil;
@@ -29,6 +32,7 @@ import java.util.concurrent.Semaphore;
  * @Date: 2024/9/29
  */
 @Component
+@Slf4j
 public class UploaderFactory {
     @Resource
     private List<Uploader> uploaders;
@@ -87,40 +91,66 @@ public class UploaderFactory {
         }
     }
 
-    public static class DouyinMetaDataBuilder implements MetaDataBuilder {
-        @Override
-        public WorkMetaData buildMetaData(StreamerConfig streamerConfig, String recordPath) {
-            DouyinWorkMetaData metaData = new DouyinWorkMetaData();
-            metaData.setTitle(genTitle(streamerConfig, recordPath));
-            metaData.setDesc(streamerConfig.getDesc());
-            metaData.setTags(streamerConfig.getTags());
-            metaData.setLocation(streamerConfig.getLocation());
-            metaData.setPreViewFilePath(streamerConfig.getCoverFilePath());
-            return metaData;
+    /** 录像从原模板取标题，精彩直接传入已通过审核的标题。 */
+    public static WorkMetaData recordingMetadata(String platform, StreamerConfig config, String path) {
+        if (!UploadPlatformEnum.isHighlightOnly(platform)) { return null; }
+        return videoMetadata(platform, genTitle(config, path), config.getDesc(), config.getTags(), config.getLocation());
+    }
+
+    /** 两种发布入口共用平台元数据映射。 */
+    public static WorkMetaData videoMetadata(String platform, String title, String description, List<String> tags, String location) {
+        WorkMetaData metadata;
+        switch (platform) {
+            case "DOU_YIN_WEB":
+                DouyinWorkMetaData douyin = new DouyinWorkMetaData();
+                douyin.setLocation(location);
+                metadata = douyin;
+                break;
+            case "WECHAT_VIDEO_WEB": metadata = new WechatVideoMetaData(); break;
+            case "MEI_TUAN_VIDEO": metadata = new MeituanWorkMetaData(); break;
+            default: return null;
+        }
+        metadata.setTitle(title);
+        metadata.setDesc(description);
+        metadata.setTags(tags);
+        return metadata;
+    }
+
+    /** 单平台交付边界。许可忙时留待下一轮，平台故障不能中断其他目标。 */
+    public static boolean publish(String platform, UploadRequest request) {
+        Uploader uploader = getUploader(platform);
+        Semaphore permit = getUploaderSemaphore(platform);
+        if (uploader == null || permit == null) {
+            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Uploader unavailable: " + platform);
+        }
+        if (!permit.tryAcquire()) { return false; }
+        String path = request.getRecordPath();
+        try {
+            FileStatusModel status = FileStatusModel.loadFromFile(path);
+            if (status.isFinishPost(platform)) { return true; }
+            boolean success = performUpload(uploader, request);
+            FileStatusModel latest = FileStatusModel.loadFromFile(path);
+            if (success) { latest.finishPost(platform); } else { latest.failPost(platform); }
+            latest.writeSelfToFile(path);
+            return success;
+        } finally {
+            permit.release();
         }
     }
 
-    public static class WechatMetaDataBuilder implements MetaDataBuilder {
-        @Override
-        public WorkMetaData buildMetaData(StreamerConfig streamerConfig, String recordPath) {
-            WechatVideoMetaData metaData = new WechatVideoMetaData();
-            metaData.setTitle(genTitle(streamerConfig, recordPath));
-            metaData.setDesc(streamerConfig.getDesc());
-            metaData.setTags(streamerConfig.getTags());
-            metaData.setPreViewFilePath(streamerConfig.getCoverFilePath());
-            return metaData;
-        }
-    }
-
-    public static class MeituanMetaDataBuilder implements MetaDataBuilder {
-        @Override
-        public WorkMetaData buildMetaData(StreamerConfig streamerConfig, String recordPath) {
-            MeituanWorkMetaData metaData = new MeituanWorkMetaData();
-            metaData.setTitle(genTitle(streamerConfig, recordPath));
-            metaData.setDesc(streamerConfig.getDesc());
-            metaData.setTags(streamerConfig.getTags());
-            metaData.setPreViewFilePath(streamerConfig.getCoverFilePath());
-            return metaData;
+    /** 保留录像预处理失败可继续投稿的约定，中断立即退出本轮发布。 */
+    private static boolean performUpload(Uploader uploader, UploadRequest request) {
+        try {
+            try { uploader.preProcess(request.getRecordPath()); }
+            catch (RuntimeException error) { log.error("Upload preprocessing failed, platform: {}", uploader.getType(), error); }
+            return uploader.upload(request);
+        } catch (Exception error) {
+            if (error instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
+                Thread.currentThread().interrupt();
+                throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Publication interrupted", error);
+            }
+            log.error("Upload failed, platform: {}, path: {}", uploader.getType(), request.getRecordPath(), error);
+            return false;
         }
     }
 

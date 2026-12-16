@@ -11,17 +11,195 @@ import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
 import com.sh.engine.model.Streamer;
 import com.sh.engine.model.StreamerInfoHolder;
+import com.sh.engine.processor.plugin.VideoMetaDetectPlugin;
 import com.sh.engine.processor.plugin.VideoProcessPlugin;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.Arrays;
+import java.util.List;
+import java.util.ArrayList;
+import java.nio.file.Files;
+import java.util.stream.Collectors;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 public class WorkProcessStageProcessorTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void ordinaryRecordingDoesNotUploadAStaleHighlight() throws Exception {
+        assertDeliveredFiles(Collections.emptyList(), Collections.emptyList(),
+                Arrays.asList("P10.mp4", "P02.mp4", "ordinary.mp4", "highlight.mp4", "danmaku.txt"),
+                Arrays.asList("P02.mp4", "P10.mp4", "ordinary.mp4"));
+    }
+
+    @Test public void legacyDanmakuOutputIsDeliveredAlongsideTheRecording() throws Exception {
+        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT), Collections.emptyList(),
+                Arrays.asList("P01.mp4", "highlight.mp4"), Arrays.asList("P01.mp4", "highlight.mp4"));
+    }
+
+    @Test public void gamePluginDisablesLegacyGenerationAndExcludesStaleHighlights() throws Exception {
+        assertDeliveredFiles(Arrays.asList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT, ProcessPluginEnum.LOL_HL_VOD_CUT),
+                Collections.emptyList(), Arrays.asList("P01.mp4", "highlight.mp4"),
+                Collections.singletonList("P01.mp4"));
+    }
+
+    @Test public void completedPluginsRestoreDeliveryWithoutRunningAgain() throws Exception {
+        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT),
+                Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType()),
+                Arrays.asList("P01.mp4", "highlight.mp4"), Arrays.asList("P01.mp4", "highlight.mp4"));
+    }
+
+    @Test public void interruptedProbeNeverDeletesRecordedSegments() throws Exception {
+        File directory = temporary.newFolder("2026-01-01-12-00-00");
+        new FileStatusModel().writeSelfToFile(directory.toString());
+        File first = new File(directory, "P01.mp4");
+        File second = new File(directory, "P02.mp4");
+        Files.write(first.toPath(), new byte[]{1});
+        Files.write(second.toPath(), new byte[]{2});
+        Thread.currentThread().interrupt();
+        try {
+            new VideoMetaDetectPlugin().process(directory.toString());
+            fail("Interrupted probe accepted");
+        } catch (StreamerRecordException expected) {
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+            assertTrue(first.isFile());
+            assertTrue(second.isFile());
+        }
+    }
+
+    @Test public void deferredRecordingDoesNotBlockReadyRecording() throws Exception {
+        File deferred = temporary.newFolder();
+        File ready = temporary.newFolder();
+        String name = ProcessPluginEnum.LOL_HL_VOD_CUT.getType();
+        new FileStatusModel().writeSelfToFile(deferred.toString());
+        FileStatusModel done = new FileStatusModel();
+        done.finishPlugin(name);
+        done.writeSelfToFile(ready.toString());
+        Files.write(new File(ready, "P01.mp4").toPath(), new byte[]{1});
+        VideoProcessPlugin plugin = mock(VideoProcessPlugin.class);
+        when(plugin.getPluginName()).thenReturn(name);
+        when(plugin.getMaxProcessParallel()).thenReturn(1);
+        when(plugin.process(deferred.toString())).thenThrow(new StreamerRecordException(ErrorEnum.PROCESS_LATER));
+        WorkProcessStageProcessor processor = new WorkProcessStageProcessor();
+        setField(processor, "videoProcessPlugins", Collections.singletonList(plugin));
+        setField(processor, "statusManager", new StatusManager());
+        Method init = WorkProcessStageProcessor.class.getDeclaredMethod("init");
+        init.setAccessible(true);
+        init.invoke(processor);
+        Streamer streamer = new Streamer();
+        streamer.setName("test");
+        streamer.setRecordPaths(Arrays.asList(deferred.toString(), ready.toString()));
+        Object previous = getField(ConfigFetcher.class, "name2StreamerMap");
+        try {
+            StreamerConfig config = StreamerConfig.builder().name("test").videoPlugins(Collections.singletonList(name)).build();
+            setField(ConfigFetcher.class, "name2StreamerMap", Collections.singletonMap("test", config));
+            StreamerInfoHolder.addStreamer(streamer);
+            RecordContext context = RecordContext.builder().state(RecordTaskStateEnum.STREAM_RECORD_FINISH).build();
+            processor.process(context);
+            assertEquals(Collections.singleton(ready.toString()), context.getProcessedRecordFiles().keySet());
+            assertFalse(FileStatusModel.loadFromFile(deferred.toString()).isFinishedPlugin(name));
+        } finally {
+            StreamerInfoHolder.clear();
+            setField(ConfigFetcher.class, "name2StreamerMap", previous);
+        }
+    }
+
+    @Test public void noMediaDoesNotProduceAnUploadDirectory() throws Exception {
+        assertDeliveredFiles(Collections.emptyList(), Collections.emptyList(),
+                Collections.singletonList("danmaku.txt"), Collections.emptyList());
+    }
+
+    @Test public void emptySegmentPreventsPartialRecordingDelivery() throws Exception {
+        assertDeliveredFiles(Collections.emptyList(), Collections.emptyList(),
+                Collections.singletonList("P01.mp4"), Collections.emptyList(), "P02.mp4");
+    }
+
+    @Test public void audioRecordingRemainsDeliverable() throws Exception {
+        assertDeliveredFiles(Collections.emptyList(), Collections.emptyList(),
+                Collections.singletonList("P01.m4a"), Collections.singletonList("P01.m4a"));
+    }
+
+    @Test public void lostCompletionStateCannotBeSwallowedAsAnOptionalPluginFailure() throws Exception {
+        File directory = temporary.newFolder();
+        Files.write(new File(directory, "P01.mp4").toPath(), new byte[]{1});
+        new FileStatusModel().writeSelfToFile(directory.toString());
+        VideoProcessPlugin plugin = mock(VideoProcessPlugin.class);
+        when(plugin.getPluginName()).thenReturn(ProcessPluginEnum.DAMAKU_MERGE.getType());
+        when(plugin.getMaxProcessParallel()).thenReturn(1);
+        when(plugin.process(directory.toString())).thenAnswer(call -> {
+            Files.delete(new File(directory, "fileStatus.json").toPath());
+            return true;
+        });
+        WorkProcessStageProcessor processor = new WorkProcessStageProcessor();
+        setField(processor, "videoProcessPlugins", Collections.singletonList(plugin));
+        StatusManager statuses = new StatusManager();
+        setField(processor, "statusManager", statuses);
+        Method init = WorkProcessStageProcessor.class.getDeclaredMethod("init");
+        init.setAccessible(true); init.invoke(processor);
+        Streamer streamer = new Streamer(); streamer.setName("test");
+        streamer.setRecordPaths(Collections.singletonList(directory.toString()));
+        StreamerConfig config = StreamerConfig.builder().name("test")
+                .videoPlugins(Collections.singletonList(plugin.getPluginName())).build();
+        Object previous = getField(ConfigFetcher.class, "name2StreamerMap");
+        RecordContext context = RecordContext.builder().state(RecordTaskStateEnum.STREAM_RECORD_FINISH).build();
+        try {
+            setField(ConfigFetcher.class, "name2StreamerMap", Collections.singletonMap("test", config));
+            StreamerInfoHolder.addStreamer(streamer);
+            try { processor.process(context); fail("missing progress was treated as an optional failure"); }
+            catch (StreamerRecordException error) { assertEquals(ErrorEnum.PROCESS_LATER, error.getErrorEnum()); }
+            assertEquals(RecordTaskStateEnum.STREAM_RECORD_FINISH, context.getState());
+            assertTrue(context.getProcessedRecordFiles().isEmpty());
+            assertFalse(statuses.isPathOccupied(directory.toString(), "test"));
+            assertTrue(new File(directory, "P01.mp4").isFile());
+        } finally { StreamerInfoHolder.clear(); setField(ConfigFetcher.class, "name2StreamerMap", previous); }
+    }
+
+    private void assertDeliveredFiles(List<ProcessPluginEnum> selected, List<String> finished,
+                                      List<String> filenames, List<String> expected, String... emptyFiles) throws Exception {
+        File directory = temporary.newFolder();
+        for (String filename : filenames) { Files.write(new File(directory, filename).toPath(), new byte[]{1}); }
+        for (String filename : emptyFiles) { Files.createFile(new File(directory, filename).toPath()); }
+        FileStatusModel status = new FileStatusModel();
+        for (String name : finished) { status.finishPlugin(name); }
+        status.writeSelfToFile(directory.toString());
+        StreamerConfig config = StreamerConfig.builder().name("test")
+                .videoPlugins(selected.stream().map(ProcessPluginEnum::getType).collect(Collectors.toList())).build();
+        List<VideoProcessPlugin> plugins = new ArrayList<>();
+        for (ProcessPluginEnum type : selected) {
+            VideoProcessPlugin plugin = mock(VideoProcessPlugin.class);
+            when(plugin.getPluginName()).thenReturn(type.getType());
+            when(plugin.getMaxProcessParallel()).thenReturn(1);
+            when(plugin.process(directory.toString())).thenReturn(true);
+            plugins.add(plugin);
+        }
+        WorkProcessStageProcessor processor = new WorkProcessStageProcessor();
+        setField(processor, "videoProcessPlugins", plugins);
+        setField(processor, "statusManager", new StatusManager());
+        Method init = WorkProcessStageProcessor.class.getDeclaredMethod("init");
+        init.setAccessible(true); init.invoke(processor);
+        Streamer streamer = new Streamer(); streamer.setName("test");
+        streamer.setRecordPaths(Collections.singletonList(directory.toString()));
+        Object previous = getField(ConfigFetcher.class, "name2StreamerMap");
+        try {
+            setField(ConfigFetcher.class, "name2StreamerMap", Collections.singletonMap("test", config));
+            StreamerInfoHolder.addStreamer(streamer);
+            RecordContext context = new RecordContext();
+            processor.processInternal(context);
+            List<File> actual = context.getProcessedRecordFiles().getOrDefault(directory.toString(), Collections.emptyList());
+            assertEquals(expected, actual.stream().map(File::getName).collect(Collectors.toList()));
+            for (VideoProcessPlugin plugin : plugins) {
+                boolean disabledLegacy = selected.size() > 1 && ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType().equals(plugin.getPluginName());
+                verify(plugin, times(disabledLegacy || finished.contains(plugin.getPluginName()) ? 0 : 1)).process(directory.toString());
+            }
+        } finally { StreamerInfoHolder.clear(); setField(ConfigFetcher.class, "name2StreamerMap", previous); }
+    }
 
     @Test public void failedHighlightDoesNotAdvanceStageOrMarkPluginFinished() throws Exception {
         assertFailurePolicy(ProcessPluginEnum.VALORANT_HL_VOD_CUT, null, true);
@@ -69,7 +247,7 @@ public class WorkProcessStageProcessorTest {
         StatusManager status = new StatusManager();
         setField(processor, "videoProcessPlugins", Collections.singletonList(plugin));
         setField(processor, "statusManager", status);
-        java.lang.reflect.Method init = WorkProcessStageProcessor.class.getDeclaredMethod("init");
+        Method init = WorkProcessStageProcessor.class.getDeclaredMethod("init");
         init.setAccessible(true); init.invoke(processor);
         RecordContext context = RecordContext.builder().state(RecordTaskStateEnum.STREAM_RECORD_FINISH).build();
         StreamerInfoHolder.addStreamer(streamer);
@@ -104,13 +282,13 @@ public class WorkProcessStageProcessorTest {
         } finally { status.finishPostProcess(path); }
     }
     private static Object getField(Object target, String name) throws Exception {
-        java.lang.reflect.Field field = (target instanceof Class ? (Class<?>) target : target.getClass()).getDeclaredField(name);
+        Field field = (target instanceof Class ? (Class<?>) target : target.getClass()).getDeclaredField(name);
         field.setAccessible(true);
         return field.get(target instanceof Class ? null : target);
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {
-        java.lang.reflect.Field field = (target instanceof Class ? (Class<?>) target : target.getClass()).getDeclaredField(name);
+        Field field = (target instanceof Class ? (Class<?>) target : target.getClass()).getDeclaredField(name);
         field.setAccessible(true);
         field.set(target instanceof Class ? null : target, value);
     }

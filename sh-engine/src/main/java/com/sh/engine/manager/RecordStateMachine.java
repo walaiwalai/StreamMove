@@ -1,5 +1,6 @@
 package com.sh.engine.manager;
 
+import com.sh.config.configuration.DriverMode;
 import com.google.common.collect.Lists;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sh.config.exception.ErrorEnum;
@@ -34,6 +35,7 @@ import java.util.stream.Collectors;
  * @Date 2023 12 18 23 08
  **/
 @Component
+@DriverMode
 @Slf4j
 public class RecordStateMachine {
     @Value("${sh.video-save.path}")

@@ -1,11 +1,6 @@
 package com.sh.engine.processor.uploader;
 
-import com.sh.config.manager.ConfigFetcher;
-import com.sh.config.model.config.StreamerConfig;
-import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.constant.UploadPlatformEnum;
-import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.model.ffmpeg.ScreenshotCmd;
 import com.sh.engine.model.video.RemoteSeverVideo;
 import com.sh.engine.processor.uploader.meituan.MeituanWebUploadClient;
 import com.sh.engine.processor.uploader.meta.MeituanWorkMetaData;
@@ -44,13 +39,9 @@ public class MeituanWebUploader extends Uploader {
     }
 
     @Override
-    public boolean upload(String recordPath) throws Exception {
-        File videoFile = new File(recordPath, RecordConstant.HL_VIDEO);
-        if (!videoFile.isFile()) {
-            log.info("highlight video does not exist, skip meituan web upload: {}",
-                    videoFile.getAbsolutePath());
-            return true;
-        }
+    public boolean upload(UploadRequest request) throws Exception {
+        String recordPath = request.getRecordPath();
+        File videoFile = request.singleVideo();
         if (getUploadedVideo(recordPath, videoFile) != null) {
             log.info("highlight video has already been uploaded to meituan, skip: {}",
                     videoFile.getAbsolutePath());
@@ -58,14 +49,7 @@ public class MeituanWebUploader extends Uploader {
         }
 
         initUploader();
-        StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(
-                StreamerInfoHolder.getCurStreamerName());
-        if (streamerConfig == null) {
-            throw new IllegalStateException("找不到当前主播配置: "
-                    + StreamerInfoHolder.getCurStreamerName());
-        }
-        MeituanWorkMetaData metadata = (MeituanWorkMetaData) new UploaderFactory.MeituanMetaDataBuilder()
-                .buildMetaData(streamerConfig, recordPath);
+        MeituanWorkMetaData metadata = (MeituanWorkMetaData) request.getMetadata();
         File coverFile = extractFirstFrameCover(recordPath, videoFile);
 
         log.info("begin meituan Java HTTP upload, video: {}, cover: {}",
@@ -80,26 +64,5 @@ public class MeituanWebUploader extends Uploader {
                     videoFile.getAbsolutePath(), result.getContentId(), result.getVideoKey());
         }
         return true;
-    }
-
-    private File extractFirstFrameCover(String recordPath, File videoFile) {
-        File coverDir = new File(recordPath, getType() + "-cover");
-        if (!coverDir.exists() && !coverDir.mkdirs()) {
-            throw new IllegalStateException("无法创建美团首帧封面目录: "
-                    + coverDir.getAbsolutePath());
-        }
-        String videoName = videoFile.getName();
-        int extensionIndex = videoName.lastIndexOf('.');
-        String videoPrefix = extensionIndex > 0
-                ? videoName.substring(0, extensionIndex) : videoName;
-        File firstFrame = new File(coverDir, videoPrefix + "#1.jpg");
-        ScreenshotCmd screenshot = new ScreenshotCmd(videoFile, coverDir, 0, 1,
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2", 1, 1, true);
-        screenshot.execute(120);
-        if (!screenshot.isNormalExit() || !firstFrame.isFile()) {
-            throw new IllegalStateException("从精彩视频提取第一帧封面失败: "
-                    + videoFile.getAbsolutePath());
-        }
-        return firstFrame;
     }
 }

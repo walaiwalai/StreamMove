@@ -1,17 +1,22 @@
 package com.sh.engine.processor;
 
 import cn.hutool.core.io.FileUtil;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.model.storage.FileStatusModel;
+import com.sh.engine.constant.RecordConstant;
+import com.sh.engine.constant.UploadPlatformEnum;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
 import com.sh.engine.model.StreamerInfoHolder;
 import com.sh.engine.processor.uploader.Uploader;
+import com.sh.engine.processor.uploader.UploadRequest;
+import com.sh.config.repo.StreamerRepoService;
+import com.sh.config.configuration.DriverMode;
+import java.io.File;
+import java.util.*;
 import com.sh.engine.processor.uploader.UploaderFactory;
 import com.sh.message.service.MsgSendService;
 import lombok.extern.slf4j.Slf4j;
@@ -19,99 +24,85 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
-import java.util.concurrent.Semaphore;
+import java.util.stream.Collectors;
 
 /**
  * @Author caiwen
  * @Date 2023 12 18 23 35
  **/
 @Component
+@DriverMode
 @Slf4j
 public class WorkUploadStageProcessor extends AbstractStageProcessor {
     @Resource
-    StatusManager statusManager;
+    private StatusManager statusManager;
     @Resource
-    MsgSendService msgSendService;
+    private MsgSendService msgSendService;
+    @Resource
+    private StreamerRepoService streamerRepoService;
 
 
     @Override
     public void processInternal(RecordContext context) {
         String streamerName = StreamerInfoHolder.getCurStreamerName();
-        StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(streamerName);
-        if (CollectionUtils.isEmpty(streamerConfig.getUploadPlatforms())) {
-            return;
-        }
-
-        for (String curRecordPath : StreamerInfoHolder.getCurRecordPaths()) {
-            if (!FileUtil.exist(curRecordPath)) {
-                log.error("{}'s record path not exist, maybe deleted, path: {}", streamerName, curRecordPath);
-                continue;
-            }
-            FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(curRecordPath);
-            if (statusManager.isPathOccupied(curRecordPath, streamerName)) {
-                log.info("{} is doing other process, platform: {}.", streamerName, statusManager.getCurPlatform(curRecordPath));
-                continue;
-            }
-
-            for (String platform : streamerConfig.getUploadPlatforms()) {
-                Uploader service = UploaderFactory.getUploader(platform);
-                if (service == null) {
-                    log.info("no available platform for uploading, will skip, platform: {}", platform);
-                    continue;
-                }
-
-                boolean isPost = fileStatusModel.isFinishPost(platform);
-                if (isPost) {
-                    log.info("video has been uploaded, will skip, platform: {}", platform);
-                    continue;
-                }
-
-                Semaphore semaphore = UploaderFactory.getUploaderSemaphore(platform);
-                if (!semaphore.tryAcquire()) {
-                    throw new StreamerRecordException(ErrorEnum.PROCESS_LATER);
-                }
-                statusManager.lockRecordForSubmission(curRecordPath, platform);
-
-                boolean success = false;
-                try {
-                    try {
-                        service.preProcess(curRecordPath);
-                    } catch (Exception e) {
-                        log.error("pre process error, platform: {}", platform, e);
-                    }
-                    success = service.upload(curRecordPath);
-                } catch (Exception e) {
-                    log.error("upload error, platform: {}", platform, e);
-                } finally {
-                    statusManager.releaseRecordForSubmission(curRecordPath);
-                    semaphore.release();
-                }
-
-                if (success) {
-                    log.info("{}'s {} platform upload success, path: {}. ", streamerName, platform, curRecordPath);
-                    msgSendService.sendText(curRecordPath + "路径下的视频上传成功, 类型:" + platform);
-                } else {
-                    log.info("{}'s {} platform upload fail, path: {}. ", streamerName, platform, curRecordPath);
-                    msgSendService.sendText(curRecordPath + "路径下的视频上传失败, 类型:" + platform);
-                }
-
-                // 上传器可能已经写入 uploadInfo，重新加载以避免用旧对象覆盖最新状态。
-                FileStatusModel latestStatus = FileStatusModel.loadFromFile(curRecordPath);
-                if (latestStatus == null) {
-                    latestStatus = fileStatusModel;
-                }
-                if (success) {
-                    latestStatus.finishPost(platform);
-                } else {
-                    latestStatus.failPost(platform);
-                }
-                latestStatus.writeSelfToFile(curRecordPath);
-                fileStatusModel = latestStatus;
-
+        StreamerConfig config = ConfigFetcher.getStreamerInfoByName(streamerName);
+        if (CollectionUtils.isEmpty(config.getUploadPlatforms())) { return; }
+        for (Map.Entry<String, List<File>> recording : context.getProcessedRecordFiles().entrySet()) {
+            String path = recording.getKey();
+            if (!FileUtil.exist(path) || statusManager.isPathOccupied(path, streamerName)) { continue; }
+            for (String platform : config.getUploadPlatforms()) {
+                uploadRecording(path, platform, recording.getValue(), config);
             }
         }
     }
 
+    /** 上传阶段只消费明确文件及参数，逐平台恢复原发布进度。 */
+    private void uploadRecording(String path, String platform, List<File> videos, StreamerConfig config) {
+        Uploader uploader = UploaderFactory.getUploader(platform);
+        FileStatusModel before = FileStatusModel.loadFromFile(path);
+        if (uploader == null || before == null || before.isFinishPost(platform)) { return; }
+        if (UploadPlatformEnum.isHighlightOnly(platform)) {
+            videos = videos.stream().filter(file -> RecordConstant.HL_VIDEO.equals(file.getName()))
+                    .collect(Collectors.toList());
+            if (videos.isEmpty()) {
+                // 沿用旧投稿契约，无成片时该平台无需投稿，绝不改投原片。
+                before.finishPost(platform);
+                before.writeSelfToFile(path);
+                log.info("No highlight delivered, skipping platform: {}, path: {}", platform, path);
+                return;
+            }
+        }
+        boolean success;
+        statusManager.lockRecordForSubmission(path, platform);
+        try {
+            success = UploaderFactory.publish(platform, new UploadRequest(path, videos,
+                    UploaderFactory.recordingMetadata(platform, config, path), config.getNetDiskFileRenameSuffix(), config.getName()));
+        } finally {
+            try { recordUploadedTraffic(path, platform, before, videos); }
+            finally { statusManager.releaseRecordForSubmission(path); }
+        }
+        log.info("Recording publication finished, platform: {}, path: {}, success: {}", platform, path, success);
+        msgSendService.sendText(path + " 上传" + (success ? "成功" : "失败") + ", 类型: " + platform);
+    }
+
+    /** driver 按本次新增的逐文件成功记录统计流量，包括部分上传成功的情况。 */
+    private void recordUploadedTraffic(String path, String platform, FileStatusModel before, List<File> videos) {
+        FileStatusModel after = FileStatusModel.loadFromFile(path);
+        if (after == null) {
+            return;
+        }
+        long bytes = 0;
+        for (File video : videos) {
+            if (!before.isUpload(platform, video.getName()) && after.isUpload(platform, video.getName())) {
+                long uploaded = after.uploadedBytes(platform, video.getName());
+                bytes += uploaded > 0 ? uploaded : video.length();
+            }
+        }
+        if (bytes > 0) {
+            streamerRepoService.updateTrafficGB(StreamerInfoHolder.getCurStreamerName(),
+                    (float) bytes / 1024 / 1024 / 1024);
+        }
+    }
 
     @Override
     public RecordTaskStateEnum acceptState() {

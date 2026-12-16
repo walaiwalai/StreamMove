@@ -3,6 +3,7 @@ package com.sh.engine.model.bili;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
+import com.sh.config.configuration.DriverMode;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.CommonParamCache;
@@ -26,6 +27,7 @@ import javax.annotation.Resource;
  */
 @Slf4j
 @Component
+@DriverMode
 public class BiliWebSeasonCommand {
     private static final String MEMBER_URL = "https://member.bilibili.com";
     private static final int PAGE_SIZE = 30;

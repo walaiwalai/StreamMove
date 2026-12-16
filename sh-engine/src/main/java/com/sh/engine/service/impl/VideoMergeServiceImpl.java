@@ -6,7 +6,7 @@ import com.google.common.collect.Lists;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.utils.PictureFileUtil;
-import com.sh.engine.model.ffmpeg.FFmpegProcessCmd;
+import com.sh.engine.model.ffmpeg.MediaCmd;
 import com.sh.engine.model.ffmpeg.Ts2Mp4ProcessCmd;
 import com.sh.engine.model.ffmpeg.VideoSizeDetectCmd;
 import com.sh.engine.model.highlight.VideoInterval;
@@ -16,18 +16,16 @@ import com.sh.engine.service.VideoMergeService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.SystemUtils;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
-import java.util.stream.Collectors;
 
 
 /***
@@ -39,6 +37,8 @@ import java.util.stream.Collectors;
 @Component
 @Slf4j
 public class VideoMergeServiceImpl implements VideoMergeService {
+    private static final long MERGE_TIMEOUT_SECONDS = 3 * 3600L;
+    private static final int COVER_DELAY_MILLIS = COVER_SECONDS * 1000;
     private static final int VERTICAL_OUTPUT_WIDTH = 1080;
     private static final int VERTICAL_OUTPUT_HEIGHT = 1920;
     private static final int VERTICAL_GAME_WIDTH_RATIO = 8;
@@ -49,46 +49,24 @@ public class VideoMergeServiceImpl implements VideoMergeService {
 
     @Override
     public boolean concatWithSameVideo(List<String> mergedFps, File targetVideo) {
-        // 1. 写mergeList
-        File mergeListFile = saveMergeFileList(mergedFps, targetVideo);
-
-        // 2. 使用FFmpeg合并视频
-        String targetPath = targetVideo.getAbsolutePath();
-        String command = "ffmpeg -y -loglevel error -f concat -safe 0 -i " + mergeListFile.getAbsolutePath() +
-                " -c:v copy -c:a copy " + targetPath;
-        FFmpegProcessCmd processCmd = new FFmpegProcessCmd(command);
-        processCmd.execute(3 * 3600L);
-        return processCmd.isEndNormal();
+        return concat(mergedFps, targetVideo, "copy");
     }
 
     @Override
     public boolean concatDiffVideos(List<String> mergedFps, File targetVideo) {
         List<String> processFps = Lists.newArrayList();
-        for (String fp : mergedFps) {
-            File processedFile = genProcessVideo(fp, targetVideo);
-            if (processedFile != null) {
+        try {
+            for (String fp : mergedFps) {
+                File processedFile = genProcessVideo(fp, targetVideo);
+                if (processedFile == null) { return false; }
                 processFps.add(processedFile.getAbsolutePath());
             }
+            return concat(processFps, targetVideo, "aac");
+        } finally {
+            for (String fp : processFps) {
+                if (!FileUtil.del(fp)) { log.warn("Cannot remove intermediate media: {}", fp); }
+            }
         }
-
-        if (CollectionUtils.isEmpty(processFps)) {
-            return false;
-        }
-
-        // 1. 写mergeList
-        File mergeListFile = saveMergeFileList(processFps, targetVideo);
-
-        // 2. 执行合并
-        String command = "ffmpeg -y -loglevel error -f concat -safe 0 -i " + mergeListFile.getAbsolutePath() +
-                " -c copy -c:a aac " + targetVideo.getAbsolutePath();
-        FFmpegProcessCmd processCmd = new FFmpegProcessCmd(command);
-        processCmd.execute(3 * 3600L);
-
-        // 3. 删除处理的中间文件
-        for (String fp : processFps) {
-            FileUtil.del(fp);
-        }
-        return processCmd.isEndNormal();
     }
 
     @Override
@@ -144,18 +122,21 @@ public class VideoMergeServiceImpl implements VideoMergeService {
         int outputWidth = verticalLayout ? VERTICAL_OUTPUT_WIDTH : width;
         int outputHeight = verticalLayout ? VERTICAL_OUTPUT_HEIGHT : height;
         int fontSize = Math.max(outputHeight / 13, 20);
-        PictureFileUtil.createTextWithVeil(title, outputWidth, outputHeight, fontSize, thumbnailFile);
+        if (verticalLayout) {
+            int cropWidth = Math.min(width, height * VERTICAL_GAME_WIDTH_RATIO / VERTICAL_GAME_HEIGHT_RATIO);
+            int contentHeight = height * outputWidth / cropWidth;
+            PictureFileUtil.createHeaderCaption(title, outputWidth, outputHeight, (outputHeight - contentHeight) / 2, thumbnailFile);
+        } else {
+            PictureFileUtil.createTextWithVeil(title, outputWidth, outputHeight, fontSize, thumbnailFile);
+        }
 
         String verticalVideoFilter = verticalLayout ? buildVerticalVideoFilter(width, height) : null;
-        StringBuilder command = buildHighlightInputCommand(intervals, thumbnailFile);
-        String filter = buildHighlightFilter(
-                intervals, maskPlan, width, height, verticalVideoFilter);
-        command.append(" -filter_complex \"").append(filter).append("\"")
-                .append(" -map \"[v_out]\" -map \"[a_out]\"")
-                .append(" -c:v libx264 -preset superfast -crf 23 -pix_fmt yuv420p")
-                .append(" -c:a aac -movflags +faststart \"")
-                .append(targetVideo.getAbsolutePath()).append("\"");
-        return executeHighlightMerge(command.toString(), thumbnailFile, tmpSaveDir);
+        List<String> command = buildHighlightInputCommand(intervals, thumbnailFile);
+        String filter = buildHighlightFilter(intervals, maskPlan, width, height, verticalVideoFilter);
+        Collections.addAll(command, "-filter_complex", filter, "-map", "[v_out]", "-map", "[a_out]", "-fps_mode", "vfr",
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-movflags", "+faststart", targetVideo.getAbsolutePath());
+        return executeHighlightMerge(command, thumbnailFile, tmpSaveDir);
     }
 
     /**
@@ -180,21 +161,19 @@ public class VideoMergeServiceImpl implements VideoMergeService {
     /**
      * 为每个区间生成独立输入，并把封面图片追加为最后一个输入。
      */
-    private StringBuilder buildHighlightInputCommand(List<VideoInterval> intervals,
-                                                      File thumbnailFile) {
-        StringBuilder command = new StringBuilder("ffmpeg -y -loglevel error");
+    private List<String> buildHighlightInputCommand(List<VideoInterval> intervals, File thumbnailFile) {
+        List<String> command = Lists.newArrayList("ffmpeg", "-nostdin", "-y", "-loglevel", "error");
         for (VideoInterval interval : intervals) {
             double duration = interval.getSecondToVideoEnd() - interval.getSecondFromVideoStart();
-            command.append(String.format(Locale.ROOT,
-                    " -ss %.3f -t %.3f -i \"%s\"",
-                    interval.getSecondFromVideoStart(), duration,
-                    interval.getFromVideo().getAbsolutePath()));
+            Collections.addAll(command, "-ss", String.format(Locale.ROOT, "%.3f", interval.getSecondFromVideoStart()),
+                    "-t", String.format(Locale.ROOT, "%.3f", duration), "-i", interval.getFromVideo().getAbsolutePath());
         }
-        return command.append(" -i \"").append(thumbnailFile.getAbsolutePath()).append("\"");
+        Collections.addAll(command, "-i", thumbnailFile.getAbsolutePath());
+        return command;
     }
 
     /**
-     * 构建蒙层、版式、淡入淡出、封面和最终拼接组成的完整滤镜图。
+     * 构建蒙层、版式、标题及最终拼接滤镜，完整保留片段首尾动作。
      */
     private String buildHighlightFilter(List<VideoInterval> intervals,
                                         HighlightMaskPlan maskPlan,
@@ -205,26 +184,19 @@ public class VideoMergeServiceImpl implements VideoMergeService {
         HighlightVideoFilterSpec filterSpec = new HighlightVideoFilterSpec(
                 maskPlan, width, height, verticalVideoFilter);
         for (int index = 0; index < intervals.size(); index++) {
-            VideoInterval interval = intervals.get(index);
-            double duration = interval.getSecondToVideoEnd() - interval.getSecondFromVideoStart();
-            double fadeDuration = Math.min(0.5, duration / 2.0);
-            double fadeOutStart = Math.max(0.0, duration - fadeDuration);
-            appendHighlightVideoFilter(
-                    filter, index, filterSpec, fadeDuration, fadeOutStart);
-            appendHighlightAudioFilter(filter, index, fadeDuration, fadeOutStart);
+            appendHighlightVideoFilter(filter, index, filterSpec);
+            appendHighlightAudioFilter(filter, index);
         }
         appendHighlightConcatFilter(filter, intervals.size());
         return filter.toString();
     }
 
     /**
-     * 为单个区间添加广告蒙层、可选竖版变换和视频淡入淡出。
+     * 保留完整动作与结局，单个区间仅做广告蒙层和可选竖版变换。
      */
     private void appendHighlightVideoFilter(StringBuilder filter,
                                             int inputIndex,
-                                            HighlightVideoFilterSpec filterSpec,
-                                            double fadeDuration,
-                                            double fadeOutStart) {
+                                            HighlightVideoFilterSpec filterSpec) {
         String videoInputLabel = appendMaskFilters(
                 filter, inputIndex, filterSpec.maskPlan,
                 filterSpec.frameWidth, filterSpec.frameHeight);
@@ -232,37 +204,35 @@ public class VideoMergeServiceImpl implements VideoMergeService {
         if (filterSpec.verticalVideoFilter != null) {
             filter.append(filterSpec.verticalVideoFilter).append(',');
         }
-        filter.append("setpts=PTS-STARTPTS,format=yuv420p");
-        if (inputIndex > 0) {
-            filter.append(String.format(Locale.ROOT, ",fade=t=in:st=0:d=%.3f", fadeDuration));
+        filter.append("format=yuv420p");
+        // FFmpeg 7 的 setpts 会丢失输入帧率，tpad 必须先按原帧率生成封面。
+        if (inputIndex == 0) {
+            filter.append(",tpad=start_duration=").append(COVER_SECONDS).append(":start_mode=clone");
         }
         String outputLabel = inputIndex == 0 ? "v0_base" : "v" + inputIndex;
-        filter.append(String.format(Locale.ROOT, ",fade=t=out:st=%.3f:d=%.3f[%s];",
-                fadeOutStart, fadeDuration, outputLabel));
+        filter.append(",setpts=PTS-STARTPTS[").append(outputLabel).append("];");
     }
 
     /**
-     * 将单个区间音频统一为 48kHz 双声道并添加淡入淡出。
+     * 将单个区间音频统一为 48kHz 双声道，保留动作末尾原声。
      */
     private void appendHighlightAudioFilter(StringBuilder filter,
-                                            int inputIndex,
-                                            double fadeDuration,
-                                            double fadeOutStart) {
+                                            int inputIndex) {
         filter.append('[').append(inputIndex).append(":a]")
                 .append("asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo");
-        if (inputIndex > 0) {
-            filter.append(String.format(Locale.ROOT, ",afade=t=in:st=0:d=%.3f", fadeDuration));
+        if (inputIndex == 0) {
+            filter.append(",adelay=").append(COVER_DELAY_MILLIS).append('|').append(COVER_DELAY_MILLIS);
         }
-        filter.append(String.format(Locale.ROOT, ",afade=t=out:st=%.3f:d=%.3f[a%d];",
-                fadeOutStart, fadeDuration, inputIndex));
+        filter.append("[a").append(inputIndex).append("];");
     }
 
     /**
-     * 在首段叠加一秒封面，并按时间顺序拼接全部音视频区间。
+     * 封面只覆盖前置的定格与静音，不遮挡原动作；随后拼接完整音视频区间。
      */
     private void appendHighlightConcatFilter(StringBuilder filter, int intervalCount) {
         filter.append("[v0_base][").append(intervalCount)
-                .append(":v]overlay=enable='between(t,0,1)':format=auto:eof_action=repeat,format=yuv420p[v0];");
+                .append(":v]overlay=enable='lt(t,").append(COVER_SECONDS)
+                .append(")':format=auto:eof_action=repeat,format=yuv420p[v0];");
         for (int index = 0; index < intervalCount; index++) {
             filter.append("[v").append(index).append("][a").append(index).append(']');
         }
@@ -272,13 +242,13 @@ public class VideoMergeServiceImpl implements VideoMergeService {
     /**
      * 执行最终转码，并确保临时封面及空工作目录得到清理。
      */
-    private boolean executeHighlightMerge(String command,
+    private boolean executeHighlightMerge(List<String> command,
                                           File thumbnailFile,
                                           File tmpSaveDir) {
-        FFmpegProcessCmd processCmd = new FFmpegProcessCmd(command);
+        MediaCmd processCmd = new MediaCmd(command);
         try {
-            processCmd.execute(3 * 3600L);
-            return processCmd.isEndNormal();
+            processCmd.execute(MERGE_TIMEOUT_SECONDS);
+            return processCmd.isNormalExit();
         } finally {
             FileUtils.deleteQuietly(thumbnailFile);
             String[] remainingFiles = tmpSaveDir.list();
@@ -323,8 +293,9 @@ public class VideoMergeServiceImpl implements VideoMergeService {
             int y = mask.pixelY(frameHeight);
             int width = mask.pixelWidth(frameWidth);
             int height = mask.pixelHeight(frameHeight);
-            int blurRadius = Math.max(2,
-                    Math.min(MAX_BLUR_RADIUS, Math.min(width, height) / 4));
+            // 兼容 4:2:0 色度平面：半径须严格小于其半边长，不能在小蒙层上取到上界。
+            int blurRadius = Math.max(0,
+                    Math.min(MAX_BLUR_RADIUS, (Math.min(width, height) / 2 - 1) / 2));
             String labelPrefix = "mask" + inputIndex + '_' + maskIndex;
             filter.append('[').append(sourceLabel).append("]split=2[")
                     .append(labelPrefix).append("base][")
@@ -382,28 +353,26 @@ public class VideoMergeServiceImpl implements VideoMergeService {
         return true;
     }
 
-    private File saveMergeFileList(List<String> mergedFileNames, File targetVideo) {
-        File mergeListFile = new File(targetVideo.getParent(), FileNameUtil.getPrefix(targetVideo) + "-merge.txt");
-        List<String> lines = mergedFileNames.stream()
-                .map(name -> {
-                    File segFile = new File(name);
-                    if (!segFile.exists()) {
-                        return null;
-                    }
-                    return "file " + segFile.getAbsolutePath();
-                })
-                .filter(Objects::nonNull)
-                .map(s -> SystemUtils.IS_OS_WINDOWS ? s.replace("\\", "\\\\") : s)
-                .collect(Collectors.toList());
-
-        // 写入merge.txt
-        try {
-            IOUtils.write(StringUtils.join(lines, "\n"), new FileOutputStream(mergeListFile), "utf-8");
-        } catch (IOException e) {
-            log.error("write merge list file fail, savePath: {}", mergeListFile.getAbsolutePath(), e);
+    /** 同一拼接流程按来源选择音频复制或编码，媒体路径按 ffconcat 语法转义。 */
+    private boolean concat(List<String> sources, File target, String audioCodec) {
+        if (CollectionUtils.isEmpty(sources)) { return false; }
+        File list = new File(target.getParent(), FileNameUtil.getPrefix(target) + "-merge.txt");
+        List<String> lines = Lists.newArrayList();
+        for (String path : sources) {
+            File source = new File(path);
+            if (!source.isFile() || source.length() == 0) { return false; }
+            lines.add("file '" + source.getAbsolutePath().replace("'", "'\\''") + "'");
         }
-
-        return mergeListFile;
+        try {
+            Files.write(list.toPath(), lines, StandardCharsets.UTF_8);
+        } catch (IOException error) {
+            throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Cannot write media list: " + list, error);
+        }
+        MediaCmd cmd = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", list.getAbsolutePath(),
+                "-c:v", "copy", "-c:a", audioCodec, target.getAbsolutePath()));
+        cmd.execute(MERGE_TIMEOUT_SECONDS);
+        return cmd.isNormalExit();
     }
 
     private File genProcessVideo(String filePath, File targetVideo) {
@@ -411,10 +380,10 @@ public class VideoMergeServiceImpl implements VideoMergeService {
         String processFileName = FileNameUtil.getPrefix(originalFile) + "-processd." + FileNameUtil.getSuffix(originalFile);
         File processedFile = new File(targetVideo.getParent(), processFileName);
 
-        String command = "ffmpeg -y -loglevel error -i " + filePath + " -c copy -bsf:v h264_mp4toannexb -f mpegts " + processedFile.getAbsolutePath();
-        FFmpegProcessCmd processCmd = new FFmpegProcessCmd(command);
-        processCmd.execute(3 * 3600L);
-        return processCmd.isEndNormal() ? processedFile : null;
+        MediaCmd processCmd = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                "-i", filePath, "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts", processedFile.getAbsolutePath()));
+        processCmd.execute(MERGE_TIMEOUT_SECONDS);
+        return processCmd.isNormalExit() ? processedFile : null;
     }
 
     public static void main(String[] args) {

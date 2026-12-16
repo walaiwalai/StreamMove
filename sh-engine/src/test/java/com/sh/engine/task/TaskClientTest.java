@@ -5,12 +5,15 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
 import org.junit.Test;
 import org.redisson.api.RExecutorFuture;
+import org.redisson.api.RPermitExpirableSemaphore;
 import org.redisson.api.RScheduledExecutorService;
 import org.redisson.api.RedissonClient;
 import org.redisson.executor.RedissonExecutorFuture;
 
 import java.io.Serializable;
+import java.lang.reflect.Field;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.*;
 
 import static org.junit.Assert.*;
@@ -27,7 +30,7 @@ public class TaskClientTest {
         when(context.getEnvironment()).thenReturn(environment);
         try {
             new SpringUtil().setApplicationContext(context);
-            return new TaskClient(redis, "test");
+            return TaskTestObjects.client(redis);
         } finally {
             new SpringUtil().setApplicationContext(previous);
         }
@@ -77,6 +80,23 @@ public class TaskClientTest {
             client("driver").resultAsync(new RedissonExecutorFuture<>(new CompletableFuture<>(), "id"), Duration.ZERO);
             fail("invalid timeout accepted");
         } catch (IllegalArgumentException expected) { }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void completionReleasesCapacityWithoutBlockingTheRedisCallbackThread() throws Exception {
+        TaskClient client = client("driver");
+        CompletableFuture<String> completion = new CompletableFuture<>();
+        RExecutorFuture<String> submitted = new RedissonExecutorFuture<>(completion, "release-test");
+        when(client.executor(TaskType.OCR).submitAsync(any(Callable.class), anyLong(), any(TimeUnit.class))).thenReturn(submitted);
+        Field field = TaskClient.class.getDeclaredField("admission");
+        field.setAccessible(true);
+        RPermitExpirableSemaphore permits =
+                ((Map<TaskType, RPermitExpirableSemaphore>) field.get(client)).get(TaskType.OCR);
+        client.submit(TaskType.OCR, new ValueTask());
+        completion.complete("done");
+        verify(permits).tryReleaseAsync("test-permit");
+        verify(permits, never()).tryRelease(anyString());
     }
 
     public static class ValueTask implements Callable<String>, Serializable {

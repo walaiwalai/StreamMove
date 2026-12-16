@@ -2,6 +2,8 @@ package com.sh.engine.task;
 
 import com.alibaba.fastjson.JSONObject;
 import com.sh.engine.model.asr.AsrSegment;
+import com.sh.engine.constant.HighlightGame;
+import com.sh.engine.model.highlight.core.GameFrameDetection;
 import com.sh.engine.model.highlight.core.OcrTextDetection;
 import com.sh.config.utils.ExecutorPoolUtil;
 import com.sh.engine.model.ffmpeg.AudioExtractCmd;
@@ -12,9 +14,11 @@ import com.sh.engine.service.OssUploadService;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.TextContent;
+import org.apache.commons.io.IOUtils;
 import org.redisson.api.RExecutorFuture;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import javax.annotation.Resource;
 
@@ -37,31 +41,14 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import java.util.zip.Deflater;
 
-/** driver 的标准能力入口；小批图片内联，大批图片打包 OSS，音频使用 OSS。 */
+/** driver 准备输入；任务只接收内联数据或临时 HTTP 地址，存储引用不传给 task。 */
 @Service
 @Slf4j
 public class ComputeTasks {
     public static final int OCR_BATCH_SIZE = 8;
     private static final int INLINE_IMAGE_BYTES = 32 * 1024;
-    @Resource private OssUploadService oss;
-    private final TaskClient client;
-
-    public ComputeTasks(TaskClient client) {
-        this.client = client;
-    }
-
-    /** 结果按输入图片顺序分组，不合并不同图片的文字框。 */
-    public RExecutorFuture<List<List<OcrTextDetection>>> ocr(List<String> imageKeys) {
-        return client.submit(TaskType.OCR, new OcrTask(imageKeys));
-    }
-
-    public RExecutorFuture<List<AsrSegment>> asr(String audioKey, int offsetSeconds) {
-        return client.submit(TaskType.ASR, new AsrTask(audioKey, offsetSeconds));
-    }
-
-    public RExecutorFuture<JSONObject> llm(String prompt, List<String> imageKeys) {
-        return client.submit(TaskType.LLM, new LlmTask(prompt, imageKeys));
-    }
+    @Resource private ObjectProvider<OssUploadService> objectStore;
+    @Resource private TaskClient client;
 
     /** 单图入口沿用相同的内联/打包规则。 */
     public List<OcrTextDetection> recognize(byte[] image, String fileName) {
@@ -80,9 +67,32 @@ public class ComputeTasks {
         return result;
     }
 
-    public <R> R withImage(TaskType type, byte[] image, String fileName, Function<ImageBatch, Callable<R>> task) {
-        return execute(type, keys -> task.apply(prepareImages(Collections.singletonList(image),
-                Collections.singletonList(fileName), keys)));
+    /** 整帧批次直接复用 OCR 计算队列，不对每个游戏区域发起 Redis 或 OSS 请求。 */
+    public List<GameFrameDetection> detectFrames(HighlightGame game, List<byte[]> images) {
+        List<GameFrameDetection> result = execute(TaskType.OCR, keys -> new GameFramesTask(game, images));
+        if (result == null || result.size() != images.size()
+                || result.stream().anyMatch(frame -> frame == null || frame.getGame() != game)) {
+            throw new IllegalStateException("Invalid game frame batch response");
+        }
+        return result;
+    }
+
+    public static final class GameFramesTask implements Callable<List<GameFrameDetection>>, Serializable {
+        private static final long serialVersionUID = 1L;
+        private final HighlightGame game;
+        private final List<byte[]> images;
+        @Resource private transient OcrService ocr;
+
+        private GameFramesTask(HighlightGame game, List<byte[]> images) {
+            this.game = game;
+            this.images = new ArrayList<>(images);
+        }
+
+        @Override
+        public List<GameFrameDetection> call() throws InterruptedException {
+            checkInterrupted();
+            return ocr.detectFrames(game, images);
+        }
     }
 
     public List<AsrSegment> transcribeAudio(File audio, int offsetSeconds) {
@@ -106,7 +116,7 @@ public class ComputeTasks {
         } catch (IOException error) {
             throw new IllegalStateException("Cannot prepare ASR input", error);
         } finally {
-            if (audio != null) { audio.toFile().delete(); }
+            deleteTemporary(audio);
         }
     }
 
@@ -117,35 +127,15 @@ public class ComputeTasks {
     public JSONObject chat(List<Content> content) {
         if (content == null || content.isEmpty()) { throw new IllegalArgumentException("Missing model input"); }
         return execute(TaskType.LLM, keys -> {
-            List<JSONObject> blocks = new ArrayList<>();
+            List<ModelBlock> blocks = new ArrayList<>();
             List<byte[]> images = new ArrayList<>();
             List<String> names = new ArrayList<>();
             for (Content part : content) {
-                JSONObject block = new JSONObject();
+                ModelBlock block = new ModelBlock();
                 if (part instanceof TextContent) {
-                    block.put("text", ((TextContent) part).text());
+                    block.text = ((TextContent) part).text();
                 } else if (part instanceof ImageContent) {
-                    ImageContent image = (ImageContent) part;
-                    String data = image.image().base64Data();
-                    String mime = image.image().mimeType();
-                    String url = image.image().url() == null ? null : image.image().url().toString();
-                    if (url != null && url.startsWith("data:")) {
-                        int comma = url.indexOf(',');
-                        if (comma < 0 || !url.substring(0, comma).endsWith(";base64")) {
-                            throw new IllegalArgumentException("Invalid image data URL");
-                        }
-                        mime = url.substring(5, url.indexOf(';')); data = url.substring(comma + 1);
-                    }
-                    if (data != null) {
-                        String extension = "image/png".equals(mime) ? ".png" : "image/webp".equals(mime) ? ".webp"
-                                : "image/gif".equals(mime) ? ".gif" : ".jpg";
-                        block.put("imageIndex", images.size());
-                        images.add(Base64.getDecoder().decode(data));
-                        names.add("image-" + names.size() + extension);
-                    } else {
-                        block.put("url", Objects.requireNonNull(url, "image URL"));
-                    }
-                    block.put("detail", image.detailLevel().name());
+                    appendImage((ImageContent) part, block, images, names);
                 } else { throw new IllegalArgumentException("Only text and image model inputs are supported"); }
                 blocks.add(block);
             }
@@ -153,11 +143,35 @@ public class ComputeTasks {
         });
     }
 
+    /** 图片协议转换独立于块顺序编排，避免数据 URL 校验嵌套在模型内容循环中。 */
+    private void appendImage(ImageContent image, ModelBlock block, List<byte[]> images, List<String> names) {
+        String data = image.image().base64Data();
+        String mime = image.image().mimeType();
+        String url = image.image().url() == null ? null : image.image().url().toString();
+        if (url != null && url.startsWith("data:")) {
+            int comma = url.indexOf(',');
+            if (comma < 0 || !url.substring(0, comma).endsWith(";base64")) {
+                throw new IllegalArgumentException("Invalid image data URL");
+            }
+            mime = url.substring(5, url.indexOf(';')); data = url.substring(comma + 1);
+        }
+        if (data != null) {
+            String extension = "image/png".equals(mime) ? ".png" : "image/webp".equals(mime) ? ".webp"
+                    : "image/gif".equals(mime) ? ".gif" : ".jpg";
+            block.imageIndex = images.size();
+            images.add(Base64.getDecoder().decode(data));
+            names.add("image-" + names.size() + extension);
+        } else {
+            block.url = Objects.requireNonNull(url, "image URL");
+        }
+        block.detail = image.detailLevel().name();
+    }
+
     private String upload(File file, List<String> keys) {
+        if (file.length() > HttpInputs.MAX_COMPUTE_INPUT_BYTES) { throw new IllegalArgumentException("Compute input exceeds size limit"); }
         String key = "compute-input/" + UUID.randomUUID() + suffix(file.getName());
         keys.add(key);
-        oss.uploadAndGetUrl(file, key);
-        return key;
+        return objectStore.getObject().uploadAndGetUrl(file, key);
     }
 
     private ImageBatch prepareImages(List<byte[]> images, List<String> names, List<String> keys) {
@@ -181,7 +195,14 @@ public class ComputeTasks {
             }
             return new ImageBatch(names, null, upload(archive.toFile(), keys));
         } catch (IOException error) { throw new IllegalStateException("Cannot prepare image archive", error); }
-        finally { if (archive != null) { archive.toFile().delete(); } }
+        finally { deleteTemporary(archive); }
+    }
+
+    /** 临时输入只由创建方回收；清理失败保留诊断，不覆盖已经完成的远端结果。 */
+    private void deleteTemporary(Path file) {
+        if (file == null) { return; }
+        try { Files.deleteIfExists(file); }
+        catch (IOException error) { log.warn("Compute temporary input cleanup failed, path: {}", file, error); }
     }
 
     private static void validateImages(List<byte[]> images, List<String> names) {
@@ -201,6 +222,7 @@ public class ComputeTasks {
     }
 
     private <R> R execute(TaskType type, Function<List<String>, Callable<R>> prepare) {
+        if (client.isTaskMode()) { throw new IllegalStateException("Only driver prepares compute inputs"); }
         long started = System.nanoTime();
         List<String> keys = new ArrayList<>();
         RExecutorFuture<R> task;
@@ -226,19 +248,9 @@ public class ComputeTasks {
 
     private void deleteInputs(List<String> keys) {
         for (String key : keys) {
-            try { oss.delete(key); }
+            try { objectStore.getObject().delete(key); }
             catch (RuntimeException error) { log.warn("Compute input cleanup failed, key: {}, errorType: {}", key, error.getClass().getName()); }
         }
-    }
-
-    private static List<String> imageKeys(List<String> keys) {
-        Objects.requireNonNull(keys, "imageKeys");
-        for (String key : keys) {
-            if (key == null || key.trim().isEmpty()) {
-                throw new IllegalArgumentException("Image object key is blank");
-            }
-        }
-        return new ArrayList<>(keys);
     }
 
     /** Redisson 可为远端字节码创建独立类加载器，任务调用的共享方法必须公开。 */
@@ -252,22 +264,22 @@ public class ComputeTasks {
         private static final long serialVersionUID = 1L;
         private final List<String> fileNames;
         private final List<byte[]> inline;
-        private final String archiveKey;
+        private final String archiveUrl;
 
-        public ImageBatch(List<String> fileNames, List<byte[]> inline, String archiveKey) {
+        public ImageBatch(List<String> fileNames, List<byte[]> inline, String archiveUrl) {
             this.fileNames = new ArrayList<>(fileNames);
             this.inline = inline;
-            this.archiveKey = archiveKey;
+            this.archiveUrl = archiveUrl;
         }
 
         public List<String> getFileNames() { return Collections.unmodifiableList(fileNames); }
 
         /** 在内存中按索引读取，不向磁盘解压文件名。 */
-        public List<byte[]> read(OssUploadService oss) throws IOException, InterruptedException {
+        public List<byte[]> read(HttpInputs http) throws IOException, InterruptedException {
             checkInterrupted();
             if (inline != null) { return inline; }
             ByteArrayOutputStream archive = new ByteArrayOutputStream();
-            oss.download(archiveKey, archive);
+            http.read(archiveUrl, archive);
             checkInterrupted();
             List<byte[]> images = new ArrayList<>();
             try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive.toByteArray()))) {
@@ -279,7 +291,7 @@ public class ComputeTasks {
                         throw new IOException("Unexpected image archive entry");
                     }
                     ByteArrayOutputStream image = new ByteArrayOutputStream();
-                    org.apache.commons.io.IOUtils.copy(zip, image);
+                    IOUtils.copy(zip, image);
                     if (image.size() == 0) { throw new IOException("Empty image archive entry"); }
                     images.add(image.toByteArray());
                 }
@@ -298,38 +310,19 @@ public class ComputeTasks {
 
     public static final class OcrTask implements Callable<List<List<OcrTextDetection>>>, Serializable {
         private static final long serialVersionUID = 1L;
-        private final List<String> imageKeys;
         private final ImageBatch images;
-        @Autowired private transient OcrService ocr;
-        @Autowired private transient OssUploadService oss;
+        @Resource private transient OcrService ocr;
+        @Resource private transient HttpInputs http;
 
-        public OcrTask(List<String> keys) {
-            images = null;
-            imageKeys = imageKeys(keys);
-            if (imageKeys.isEmpty()) {
-                throw new IllegalArgumentException("OCR requires at least one image");
-            }
-        }
-
-        public OcrTask(ImageBatch images) { this.images = images; this.imageKeys = null; }
+        public OcrTask(ImageBatch images) { this.images = Objects.requireNonNull(images); }
 
         @Override
         public List<List<OcrTextDetection>> call() throws Exception {
             List<List<OcrTextDetection>> result = new ArrayList<>();
-            if (images != null) {
-                List<byte[]> data = images.read(oss);
-                for (int index = 0; index < data.size(); index++) {
-                    checkInterrupted();
-                    result.add(ocr.recognize(data.get(index), images.getFileNames().get(index)));
-                }
-                return result;
-            }
-            for (String key : imageKeys) {
+            List<byte[]> data = images.read(http);
+            for (int index = 0; index < data.size(); index++) {
                 checkInterrupted();
-                ByteArrayOutputStream image = new ByteArrayOutputStream();
-                oss.download(key, image);
-                checkInterrupted();
-                result.add(ocr.recognize(image.toByteArray(), key.substring(key.lastIndexOf('/') + 1)));
+                result.add(ocr.recognize(data.get(index), images.getFileNames().get(index)));
             }
             return result;
         }
@@ -337,28 +330,28 @@ public class ComputeTasks {
 
     public static final class AsrTask implements Callable<List<AsrSegment>>, Serializable {
         private static final long serialVersionUID = 1L;
-        private final String audioKey;
+        private final String audioUrl;
         private final int offsetSeconds;
-        @Autowired private transient AsrService asr;
-        @Autowired private transient OssUploadService oss;
+        @Resource private transient AsrService asr;
+        @Resource private transient HttpInputs http;
 
-        public AsrTask(String audioKey, int offsetSeconds) {
-            if (audioKey == null || audioKey.trim().isEmpty() || offsetSeconds < 0) {
+        public AsrTask(String audioUrl, int offsetSeconds) {
+            if (audioUrl == null || audioUrl.trim().isEmpty() || offsetSeconds < 0) {
                 throw new IllegalArgumentException("Invalid ASR input");
             }
-            this.audioKey = audioKey;
+            this.audioUrl = audioUrl;
             this.offsetSeconds = offsetSeconds;
         }
 
         @Override
         public List<AsrSegment> call() throws Exception {
-            String name = audioKey.substring(audioKey.lastIndexOf('/') + 1);
+            String name = http.fileName(audioUrl);
             int dot = name.lastIndexOf('.');
             String suffix = dot >= 0 ? name.substring(dot) : ".wav";
             Path audio = Files.createTempFile("compute-asr-", suffix);
             try {
                 try (OutputStream out = Files.newOutputStream(audio)) {
-                    oss.download(audioKey, out);
+                    http.read(audioUrl, out);
                 }
                 checkInterrupted();
                 return asr.transcribeAudio(audio.toFile(), offsetSeconds);
@@ -368,36 +361,35 @@ public class ComputeTasks {
         }
     }
 
+    /** Redisson 传递的固定多模态块协议，不用 JSON 对象拼接内部输入。 */
+    @Getter
+    public static final class ModelBlock implements Serializable {
+        private static final long serialVersionUID = 1L;
+        private String text;
+        private Integer imageIndex;
+        private String url;
+        private String detail;
+    }
+
     public static final class LlmTask implements Callable<JSONObject>, Serializable {
         private static final long serialVersionUID = 1L;
-        private final List<JSONObject> blocks;
+        private final List<ModelBlock> blocks;
         private final ImageBatch images;
-        @Autowired private transient LlmService llm;
-        @Autowired private transient OssUploadService oss;
+        @Resource private transient LlmService llm;
+        @Resource private transient HttpInputs http;
 
-        public LlmTask(String prompt, List<String> keys) {
-            images = null;
-            if (prompt == null || prompt.trim().isEmpty()) { throw new IllegalArgumentException("LLM prompt is blank"); }
-            blocks = new ArrayList<>();
-            JSONObject text = new JSONObject(); text.put("text", prompt); blocks.add(text);
-            for (String key : imageKeys(keys)) {
-                JSONObject image = new JSONObject(); image.put("imageKey", key); blocks.add(image);
-            }
-        }
-
-        private LlmTask(List<JSONObject> blocks, ImageBatch images) { this.blocks = new ArrayList<>(blocks); this.images = images; }
+        private LlmTask(List<ModelBlock> blocks, ImageBatch images) { this.blocks = new ArrayList<>(blocks); this.images = images; }
 
         @Override
         public JSONObject call() throws Exception {
             List<Content> content = new ArrayList<>();
-            List<byte[]> data = images == null ? Collections.emptyList() : images.read(oss);
-            for (JSONObject block : blocks) {
+            List<byte[]> data = images == null ? Collections.emptyList() : images.read(http);
+            for (ModelBlock block : blocks) {
                 checkInterrupted();
-                if (block.containsKey("text")) { content.add(TextContent.from(block.getString("text"))); }
+                if (block.getText() != null) { content.add(TextContent.from(block.getText())); }
                 else {
-                    String url = block.containsKey("imageIndex") ? images.dataUrl(data, block.getIntValue("imageIndex"))
-                            : block.containsKey("imageKey") ? oss.getImageDataUrl(block.getString("imageKey")) : block.getString("url");
-                    String detail = block.getString("detail");
+                    String url = block.getImageIndex() != null ? images.dataUrl(data, block.getImageIndex()) : block.getUrl();
+                    String detail = block.getDetail();
                     content.add(detail == null ? ImageContent.from(url) : ImageContent.from(url, ImageContent.DetailLevel.valueOf(detail)));
                 }
             }
@@ -409,7 +401,7 @@ public class ComputeTasks {
     public static final class LlmTextTask implements Callable<JSONObject>, Serializable {
         private static final long serialVersionUID = 1L;
         private final String prompt;
-        @Autowired private transient LlmService llm;
+        @Resource private transient LlmService llm;
         public LlmTextTask(String prompt) { this.prompt = Objects.requireNonNull(prompt, "prompt"); }
         @Override public JSONObject call() throws Exception { checkInterrupted(); return llm.chat(prompt, JSONObject.class); }
     }

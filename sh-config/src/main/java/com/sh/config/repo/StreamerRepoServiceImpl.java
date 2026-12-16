@@ -1,5 +1,6 @@
 package com.sh.config.repo;
 
+import com.sh.config.configuration.DriverMode;
 import com.alibaba.fastjson.JSON;
 import com.google.common.collect.Lists;
 import com.sh.config.mapper.StreamerMapper;
@@ -22,6 +23,7 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
+@DriverMode
 public class StreamerRepoServiceImpl implements StreamerRepoService {
 
     @Resource
@@ -131,6 +133,9 @@ public class StreamerRepoServiceImpl implements StreamerRepoService {
             if (douyinUploadInfo != null) {
                 config.setLocation(douyinUploadInfo.getLocation());
             }
+            config.setHighlightUploadPlatforms(streamerExtraDO.getHighlightUploadPlatforms());
+            config.setHighlightCreatorName(streamerExtraDO.getHighlightCreatorName());
+            config.setHighlightGamePlayerName(streamerExtraDO.getHighlightGamePlayerName());
             config.setCertainVodUrls(streamerExtraDO.getCertainVodUrls());
             config.setOnlyAudio(streamerExtraDO.isOnlyAudio());
             config.setRecordDamaku(streamerExtraDO.isRecordDamaku());

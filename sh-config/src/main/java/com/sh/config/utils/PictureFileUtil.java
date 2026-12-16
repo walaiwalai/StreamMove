@@ -24,6 +24,8 @@ public class PictureFileUtil {
     private static final int MIN_TITLE_FONT_SIZE = 20;
     private static final int TITLE_HORIZONTAL_PADDING_PERCENT = 6;
     private static final int TITLE_VERTICAL_PADDING_PERCENT = 6;
+    private static final int TITLE_SHADOW_OFFSET = 2;
+    private enum TitleStyle { VIDEO, IMAGE }
 
     public static void saveBase64Image(String base64Image, File targetQrFile) {
         try {
@@ -78,7 +80,7 @@ public class PictureFileUtil {
 
 
     /**
-     * 生成带透明背景、指定文本的图片
+     * 生成视频标题透明图；横向空白分行，白字阴影保证暗色游戏画面中的可读性
      *
      * @param text   要绘制的文本，支持换行
      * @param toFile 输出图片
@@ -86,14 +88,32 @@ public class PictureFileUtil {
     public static void createTextWithVeil(String text, int width, int height, int fontSize, File toFile) {
         // 创建空白图片，并开启透明度 (TYPE_INT_ARGB 支持透明度)
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-        drawTextWithVeil(image, text, fontSize);
+        String lines = text == null ? "" : text.trim().replaceAll("[\\t ]+", "\n");
+        drawTextWithVeil(image, lines, fontSize, TitleStyle.VIDEO);
 
         // 保存图片
         try {
-            ImageIO.write(image, "png", toFile);
+            if (!ImageIO.write(image, "png", toFile)) {
+                throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "PNG image encoder is unavailable");
+            }
         } catch (IOException e) {
-            log.error("Error saving textOverlayImage: {}", toFile.getAbsolutePath());
+            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Cannot save video title image", e);
         }
+    }
+
+    /** 精彩竖版只在画面外的顶部留白显示标题，不用全屏蒙层遮住正在发生的操作。 */
+    public static void createHeaderCaption(String text, int width, int height, int headerHeight, File toFile) {
+        if (headerHeight <= 0 || headerHeight >= height) { throw new IllegalArgumentException("Invalid title header area"); }
+        BufferedImage header = new BufferedImage(width, headerHeight, BufferedImage.TYPE_INT_ARGB);
+        String lines = text == null ? "" : text.trim().replaceFirst("：", "：\n");
+        drawTextWithVeil(header, lines, Math.max(MIN_TITLE_FONT_SIZE, headerHeight / 3), TitleStyle.VIDEO);
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try { graphics.drawImage(header, 0, 0, null); }
+        finally { graphics.dispose(); }
+        try {
+            if (!ImageIO.write(image, "png", toFile)) { throw new IOException("PNG image encoder is unavailable"); }
+        } catch (IOException error) { throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Cannot save highlight title", error); }
     }
 
     /**
@@ -127,7 +147,7 @@ public class PictureFileUtil {
             } finally {
                 background.dispose();
             }
-            drawTextWithVeil(image, text, Math.max(image.getHeight() / 13, MIN_TITLE_FONT_SIZE));
+            drawTextWithVeil(image, text, Math.max(image.getHeight() / 13, MIN_TITLE_FONT_SIZE), TitleStyle.IMAGE);
             if (!ImageIO.write(image, "png", output)) {
                 throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "PNG image encoder is unavailable");
             }
@@ -137,8 +157,8 @@ public class PictureFileUtil {
         }
     }
 
-    /** 绘制与透明标题图一致的遮罩和居中文字。 */
-    private static void drawTextWithVeil(BufferedImage image, String text, int fontSize) {
+    /** 视频采用白字阴影；图片标题保留既有交替配色和显式换行。 */
+    private static void drawTextWithVeil(BufferedImage image, String text, int fontSize, TitleStyle style) {
         int width = image.getWidth();
         int height = image.getHeight();
         Graphics2D g2d = image.createGraphics();
@@ -148,7 +168,7 @@ public class PictureFileUtil {
 
         // 设置背景透明度 80% (alpha = 0.2 表示 80% 透明)
         g2d.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.3f));
-        g2d.setColor(Color.GRAY);
+        g2d.setColor(style == TitleStyle.VIDEO ? Color.BLACK : Color.GRAY);
         g2d.fillRect(0, 0, width, height);
 
         // 重置透明度为完全不透明，用于绘制文本
@@ -168,7 +188,11 @@ public class PictureFileUtil {
             int textWidth = fontMetrics.stringWidth(line.text);
             int x = Math.max(layout.horizontalPadding, (width - textWidth) / 2);
             int y = yStart + i * lineHeight + fontMetrics.getAscent();
-            if (line.sourceLineIndex % 2 == 0) {
+            if (style == TitleStyle.VIDEO) {
+                g2d.setColor(Color.BLACK);
+                g2d.drawString(line.text, x + TITLE_SHADOW_OFFSET, y + TITLE_SHADOW_OFFSET);
+                g2d.setColor(Color.WHITE);
+            } else if (line.sourceLineIndex % 2 == 0) {
                 g2d.setColor(Color.BLUE);
             } else {
                 g2d.setColor(Color.WHITE);

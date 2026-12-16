@@ -1,5 +1,8 @@
 package com.sh.engine.processor;
 
+import com.sh.config.configuration.DriverMode;
+import com.sh.config.exception.ErrorEnum;
+import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
@@ -7,6 +10,8 @@ import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.model.storage.FileStatusModel;
 import com.sh.config.repo.StreamerRepoService;
+import com.sh.config.utils.DiskSpaceGuard;
+import com.sh.config.utils.ExecutorPoolUtil;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.constant.StreamChannelTypeEnum;
@@ -27,14 +32,21 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * @Author caiwen
  * @Date 2023 12 18 23 33
  **/
 @Component
+@DriverMode
 @Slf4j
 public class StreamRecordStageProcessor extends AbstractStageProcessor {
     @Value("${sh.video-save.path}")
@@ -105,7 +117,7 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
             }
 
             // 录像(长时间)
-            context.getStreamRecorder().start(savePath);
+            startWithDiskProtection(context.getStreamRecorder(), savePath);
         } catch (Exception e) {
             log.error("record error, savePath: {}", savePath, e);
             throw e;
@@ -122,6 +134,39 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
         }
         // 3. 后置操作
         recordPostProcess(context.getStreamRecorder(), streamerConfig);
+    }
+
+    /** 复用调度池监测长录制；触及停止线则中断原录制线程，finally 取消监测。 */
+    private void startWithDiskProtection(StreamRecorder recorder, String savePath) {
+        Path directory = Paths.get(savePath);
+        try {
+            DiskSpaceGuard.start(directory, 0);
+        } catch (IOException error) {
+            throw new StreamerRecordException(ErrorEnum.RECORD_ERROR, "Insufficient recording disk space", error);
+        }
+        Thread recordingThread = Thread.currentThread();
+        AtomicBoolean active = new AtomicBoolean(true);
+        ScheduledFuture<?> monitor = ExecutorPoolUtil.getFlushPool()
+                .scheduleWithFixedDelay(() -> {
+                    synchronized (active) {
+                        if (!active.get()) { return; }
+                        try { DiskSpaceGuard.writing(directory); }
+                        catch (IOException error) {
+                            log.error("Recording disk stop reserve reached, path: {}", savePath, error);
+                            recordingThread.interrupt();
+                        }
+                    }
+                }, 5, 5, TimeUnit.SECONDS);
+        try {
+            recorder.start(savePath);
+            if (recordingThread.isInterrupted()) {
+                throw new StreamerRecordException(ErrorEnum.RECORD_ERROR, "Recording interrupted by disk protection",
+                        new InterruptedException("Recording cancelled"));
+            }
+        } finally {
+            synchronized (active) { active.set(false); }
+            monitor.cancel(false);
+        }
     }
 
     private void recordPreProcess(StreamRecorder streamRecorder, StreamerConfig streamerConfig, String recordPath) {

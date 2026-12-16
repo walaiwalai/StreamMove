@@ -1,89 +1,93 @@
 package com.sh.engine.processor.plugin;
 
-import com.sh.engine.model.highlight.core.HighlightProcessContext;
-import com.sh.engine.processor.plugin.highlight.AbstractHighlightCutPlugin;
-import com.sh.engine.processor.plugin.highlight.HighlightIntervalPlanner;
-import com.sh.engine.processor.plugin.highlight.lol.LolHighlightTimelineProvider;
-import com.sh.engine.processor.plugin.highlight.valorant.analysis.ValorantHighlightAnalyzer;
-import com.sh.engine.processor.plugin.highlight.valorant.ValorantHighlightTimelineProvider;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
-import org.junit.Rule;
-import org.junit.Test;
+import com.sh.engine.processor.plugin.highlight.*;
+import com.sh.config.exception.*;
+import com.sh.config.model.config.StreamerConfig;
+import com.sh.engine.constant.ProcessPluginEnum;
+import org.junit.*;
 import org.junit.rules.TemporaryFolder;
-import java.io.File;
-import java.util.Collections;
+import java.io.*;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.util.*;
+import org.mockito.ArgumentCaptor;
+import com.sh.engine.model.highlight.core.HighlightProcessContext;
 import static org.junit.Assert.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 public class GameHighlightIsolationTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
-    @Test public void lolWithEmptyTimelineKeepsTheGenericPlannerPath() throws Exception {
-        File recording = temporary.newFolder(); new File(recording, "P01.mp4").createNewFile();
+    @Test public void dependencyFailureIsRetryableAndPreservesTheSource() throws Exception {
         LoLVodHighLightCutPlugin plugin = new LoLVodHighLightCutPlugin();
-        LolHighlightTimelineProvider timeline = mock(LolHighlightTimelineProvider.class);
-        when(timeline.buildScoredTimeline(any())).thenReturn(Collections.emptyList());
-        HighlightIntervalPlanner planner = mock(HighlightIntervalPlanner.class);
-        when(planner.select(anyList(), any())).thenReturn(Collections.emptyList());
-        set(LoLVodHighLightCutPlugin.class, plugin, "timelineProvider", timeline);
-        set(AbstractHighlightCutPlugin.class, plugin, "intervalPlanner", planner);
-        assertTrue(plugin.process(recording.getAbsolutePath()));
-        verify(planner).select(eq(Collections.emptyList()), any());
+        DriverHighlightDelivery delivery = mock(DriverHighlightDelivery.class);
+        when(delivery.deliver(any(), any(), any())).thenThrow(new IOException("OCR unavailable"));
+        inject(AbstractHighlightCutPlugin.class, plugin, "delivery", delivery);
+        File path = temporary.newFolder();
+        File source = new File(path, "P01.mp4");
+        Files.write(source.toPath(), new byte[]{1});
+        try { plugin.process(path.toString()); fail("dependency failure was swallowed"); }
+        catch (StreamerRecordException error) { assertEquals(ErrorEnum.PROCESS_LATER, error.getErrorEnum()); }
+        assertTrue(source.isFile());
     }
 
-    @Test public void valorantCanRecallFromDanmakuWhenOcrTimelineIsEmpty() throws Exception {
-        ValorantVodHighLightCutPlugin plugin = new ValorantVodHighLightCutPlugin();
-        ValorantHighlightAnalyzer analyzer = mock(ValorantHighlightAnalyzer.class);
-        HighlightProcessContext context = new HighlightProcessContext("/recording", Collections.singletonList(new File("P01.mp4")), new File("/work"));
-        when(analyzer.isEnabled()).thenReturn(true);
-        when(analyzer.analyze(context, Collections.emptyList())).thenReturn(Collections.emptyList());
-        set(ValorantVodHighLightCutPlugin.class, plugin, "analyzer", analyzer);
-        assertTrue(plugin.selectIntervals(context, Collections.emptyList()).isEmpty());
-        verify(analyzer).analyze(context, Collections.emptyList());
-    }
-
-    @Test public void valorantAnalysisExceptionPropagatesWithoutDeletingTheSource() throws Exception {
-        File recording = temporary.newFolder(); new File(recording, "P01.mp4").createNewFile();
-        ValorantVodHighLightCutPlugin plugin = new ValorantVodHighLightCutPlugin();
-        ValorantHighlightTimelineProvider timeline = mock(ValorantHighlightTimelineProvider.class);
-        when(timeline.buildScoredTimeline(any())).thenReturn(Collections.emptyList());
-        ValorantHighlightAnalyzer analyzer = mock(ValorantHighlightAnalyzer.class);
-        when(analyzer.isEnabled()).thenReturn(true);
-        when(analyzer.analyze(any(), anyList())).thenThrow(new StreamerRecordException(ErrorEnum.HIGHLIGHT_ANALYSIS_ERROR));
-        set(ValorantVodHighLightCutPlugin.class, plugin, "timelineProvider", timeline);
-        set(ValorantVodHighLightCutPlugin.class, plugin, "analyzer", analyzer);
-        try {
-            plugin.process(recording.getAbsolutePath());
-            fail("Analysis failure must propagate");
-        } catch (StreamerRecordException expected) {
-            assertEquals(ErrorEnum.HIGHLIGHT_ANALYSIS_ERROR, expected.getErrorEnum());
-        }
-        assertTrue(new File(recording, "P01.mp4").isFile());
-        assertFalse(new File(recording, "highlight.mp4").exists());
-        doReturn(Collections.emptyList()).when(analyzer).analyze(any(), anyList());
-        assertTrue(plugin.process(recording.getAbsolutePath()));
-    }
-
-    @Test public void otherGameTimelineExceptionsUseTheSameFailureContract() throws Exception {
-        File recording = temporary.newFolder(); new File(recording, "P01.mp4").createNewFile();
+    @Test public void candidateInputExcludesAnOldHighlightFile() throws Exception {
+        File path = temporary.newFolder();
+        File source = new File(path, "ordinary-name.mp4");
+        Files.write(source.toPath(), new byte[]{1});
+        Files.write(new File(path, "highlight.mp4").toPath(), new byte[]{2});
         LoLVodHighLightCutPlugin plugin = new LoLVodHighLightCutPlugin();
-        LolHighlightTimelineProvider timeline = mock(LolHighlightTimelineProvider.class);
-        when(timeline.buildScoredTimeline(any())).thenThrow(new IllegalStateException("OCR unavailable"));
-        set(LoLVodHighLightCutPlugin.class, plugin, "timelineProvider", timeline);
-        try {
-            plugin.process(recording.getAbsolutePath());
-            fail("OCR failure must propagate");
-        } catch (IllegalStateException expected) {
-            assertEquals("OCR unavailable", expected.getMessage());
-        }
-        assertTrue(new File(recording, "P01.mp4").isFile());
-        assertFalse(new File(recording, "highlight.mp4").exists());
+        DriverHighlightDelivery delivery = mock(DriverHighlightDelivery.class);
+        inject(AbstractHighlightCutPlugin.class, plugin, "delivery", delivery);
+        when(delivery.deliver(any(), any(), any())).thenReturn(true);
+        assertTrue(plugin.process(path.toString()));
+        ArgumentCaptor<HighlightProcessContext> context = ArgumentCaptor.forClass(HighlightProcessContext.class);
+        verify(delivery).deliver(context.capture(), any(), any());
+        assertEquals(Collections.singletonList(source), context.getValue().getSourceVideos());
     }
 
-    private void set(Class<?> owner, Object target, String name, Object value) throws Exception {
-        java.lang.reflect.Field field = owner.getDeclaredField(name);
-        field.setAccessible(true); field.set(target, value);
+    @Test public void readinessFailureUsesTheExistingRetryContract() throws Exception {
+        LoLVodHighLightCutPlugin plugin = new LoLVodHighLightCutPlugin();
+        DriverHighlightDelivery delivery = mock(DriverHighlightDelivery.class);
+        IllegalArgumentException failure = new IllegalArgumentException("Invalid publication configuration");
+        when(delivery.deliver(any(), any(), any())).thenThrow(failure);
+        inject(AbstractHighlightCutPlugin.class, plugin, "delivery", delivery);
+        File path = temporary.newFolder();
+        Files.write(new File(path, "P01.mp4").toPath(), new byte[]{1});
+        try { plugin.process(path.toString()); fail("readiness failure was swallowed"); }
+        catch (StreamerRecordException error) {
+            assertEquals(ErrorEnum.PROCESS_LATER, error.getErrorEnum());
+            assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test public void sourceDiscoveryFailureUsesTheExistingRetryContract() throws Exception {
+        File missing = new File(temporary.newFolder(), "missing");
+        try { new LoLVodHighLightCutPlugin().process(missing.toString()); fail("discovery failure was swallowed"); }
+        catch (StreamerRecordException error) {
+            assertEquals(ErrorEnum.PROCESS_LATER, error.getErrorEnum());
+            assertNotNull(error.getCause());
+        }
+    }
+
+    private void inject(Class<?> owner, Object target, String name, Object value) throws Exception {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    @Test public void legacyCutIsOnlyEnabledWithoutAGameTask() {
+        String legacy = ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType();
+        StreamerConfig config = StreamerConfig.builder().name("test").build();
+        config.setVideoPlugins(Collections.singletonList(legacy));
+        assertTrue(ProcessPluginEnum.getAllPlugins(config).contains(legacy));
+        for (ProcessPluginEnum game : Arrays.asList(ProcessPluginEnum.LOL_HL_VOD_CUT,
+                ProcessPluginEnum.VALORANT_HL_VOD_CUT, ProcessPluginEnum.DELTA_HL_VOD_CUT)) {
+            config.setVideoPlugins(Arrays.asList(legacy, game.getType()));
+            List<String> configured = ProcessPluginEnum.getAllPlugins(config);
+            assertTrue(configured.contains(game.getType()));
+            assertFalse(configured.contains(legacy));
+        }
     }
 }

@@ -1,6 +1,6 @@
 package com.sh.schedule;
 
-import com.sh.config.utils.EnvUtil;
+import com.sh.config.configuration.DriverMode;
 import lombok.extern.slf4j.Slf4j;
 import org.quartz.JobDetail;
 import org.quartz.Scheduler;
@@ -17,6 +17,7 @@ import java.util.Properties;
  * @date 2023/1/25 10:03
  */
 @Component
+@DriverMode
 @Slf4j
 public class StreamerRecordProcessScheduler implements ProcessScheduler {
     private StdSchedulerFactory schedulerFactory;
@@ -24,9 +25,6 @@ public class StreamerRecordProcessScheduler implements ProcessScheduler {
 
     @PostConstruct
     public void init() {
-        if (EnvUtil.isTaskMode()) {
-            return;
-        }
         // 初始化调度器
         try {
             schedulerFactory = new StdSchedulerFactory();

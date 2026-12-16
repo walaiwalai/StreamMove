@@ -25,7 +25,7 @@ public class ComputeTaskWorkersLoggingTest {
         when(client.isTaskMode()).thenReturn(true);
         RScheduledExecutorService executor = mock(RScheduledExecutorService.class);
         when(client.executor(any(TaskType.class))).thenReturn(executor);
-        ComputeTaskWorkers workers = new ComputeTaskWorkers(client, mock(ConfigurableListableBeanFactory.class));
+        ComputeTaskWorkers workers = TaskTestObjects.workers(client, mock(ConfigurableListableBeanFactory.class));
         Logger logger = (Logger) LoggerFactory.getLogger(ComputeTaskWorkers.class);
         Level previous = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();

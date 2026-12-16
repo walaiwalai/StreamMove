@@ -2,11 +2,8 @@ package com.sh.engine.processor.uploader;
 
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
-import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.repo.StreamerRepoService;
 import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.constant.UploadPlatformEnum;
-import com.sh.engine.model.StreamerInfoHolder;
 import com.sh.engine.model.video.RemoteSeverVideo;
 import com.sh.engine.service.NetDiskCopyService;
 import com.sh.message.service.MsgSendService;
@@ -28,8 +25,6 @@ import java.util.stream.Collectors;
 public abstract class AbstractNetDiskUploader extends Uploader {
     @Resource
     private NetDiskCopyService netDiskCopyService;
-    @Resource
-    private StreamerRepoService streamerRepoService;
 
     @Override
     public void initUploader() {
@@ -42,11 +37,9 @@ public abstract class AbstractNetDiskUploader extends Uploader {
     }
 
     @Override
-    public boolean upload(String recordPath) throws Exception {
-        List<File> files = VideoFileUtil.listRecordedFiles(recordPath)
-                .stream()
-                .sorted(Comparator.comparingLong(File::lastModified))
-                .collect(Collectors.toList());
+    public boolean upload(UploadRequest request) throws Exception {
+        String recordPath = request.getRecordPath();
+        List<File> files = request.getVideos();
         if (CollectionUtils.isEmpty(files)) {
             log.warn("No video to upload, platform: {}, path: {}", getType(), recordPath);
             return false;
@@ -57,7 +50,7 @@ public abstract class AbstractNetDiskUploader extends Uploader {
                 log.info("video has been uploaded to {}, file: {}", getType(), targetFile.getAbsolutePath());
                 continue;
             }
-            remoteSeverVideo = uploadFile(targetFile);
+            remoteSeverVideo = uploadFile(targetFile, request);
             saveUploadedVideo(recordPath, remoteSeverVideo);
         }
 
@@ -65,21 +58,20 @@ public abstract class AbstractNetDiskUploader extends Uploader {
         return true;
     }
 
-    private RemoteSeverVideo uploadFile(File targetFile) {
+    private RemoteSeverVideo uploadFile(File targetFile, UploadRequest request) {
+        String renameSuffix = request.getRenameSuffix();
         UploadPlatformEnum platform = UploadPlatformEnum.of(getType());
-        netDiskCopyService.copyFileToNetDisk(platform, targetFile);
+        netDiskCopyService.copyFileToNetDisk(platform, targetFile, request.getStreamerName());
 
         // 部分主播会被网盘判定为违规，按配置对上传后的文件后缀进行重命名（默认不重命名）
-        StreamerConfig config = streamerRepoService.getByName(StreamerInfoHolder.getCurStreamerName());
-        String renameSuffix = config == null ? null : config.getNetDiskFileRenameSuffix();
         if (StringUtils.isNotBlank(renameSuffix)) {
             try {
-                netDiskCopyService.renameFileSuffix(platform, targetFile, renameSuffix);
+                netDiskCopyService.renameFileSuffix(platform, targetFile, request.getStreamerName(), renameSuffix);
             } catch (Exception e) {
                 log.error("rename file suffix failed, file: {}, suffix: {}", targetFile.getAbsolutePath(), renameSuffix, e);
             }
         }
-        return new RemoteSeverVideo(targetFile.getAbsolutePath(), targetFile.getAbsolutePath());
+        return new RemoteSeverVideo(targetFile.getName(), targetFile.getAbsolutePath());
     }
 
     /**

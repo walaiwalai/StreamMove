@@ -56,6 +56,9 @@ public class FileStatusModel {
      */
     private Map<String, Map<String, String>> uploadInfo = Maps.newHashMap();
 
+    /** 实际上传对象字节数；平台专属转码产物可能与根目录同名原片大小不同。 */
+    private Map<String, Map<String, Long>> uploadBytes = Maps.newHashMap();
+
     /**
      * B站网页投稿成功的稿件 ID，供合集加入失败后的重试使用。
      */
@@ -79,9 +82,17 @@ public class FileStatusModel {
         });
     }
 
-    public void finishUpload(String platform, String localVideoName, String remoteVideoName) {
+    public void finishUpload(String platform, String localVideoName, String remoteVideoName, long bytes) {
         uploadInfo.computeIfAbsent(platform, k -> Maps.newHashMap());
         uploadInfo.get(platform).put(localVideoName, remoteVideoName);
+        if (uploadBytes == null) { uploadBytes = Maps.newHashMap(); }
+        uploadBytes.computeIfAbsent(platform, key -> Maps.newHashMap()).put(localVideoName, bytes);
+    }
+
+    /** 旧状态没有字节记录时返回 0，由 driver 保持历史文件大小回退。 */
+    public long uploadedBytes(String platform, String file) {
+        if (uploadBytes == null || !uploadBytes.containsKey(platform)) { return 0; }
+        return uploadBytes.get(platform).getOrDefault(file, 0L);
     }
 
     public boolean isUpload(String platform, String localVideoName) {

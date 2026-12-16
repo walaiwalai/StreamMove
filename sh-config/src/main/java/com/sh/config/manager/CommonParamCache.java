@@ -1,21 +1,15 @@
 package com.sh.config.manager;
 
 import com.alibaba.fastjson.JSON;
-import com.sh.config.mapper.CommonParamMapper;
-import com.sh.config.utils.EnvUtil;
 import com.sh.config.model.config.CommonParamKey;
-import com.sh.config.model.dao.CommonParamDO;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 将当前环境的通用参数加载到独立的 Redis Hash。
@@ -23,50 +17,13 @@ import java.util.Map;
 @Slf4j
 @Component
 public class CommonParamCache {
+    public static final int DEFAULT_FAILED_UPLOAD_HOURS = 24;
     private static final String CACHE_KEY_PREFIX = "streamCommonParam:";
 
-    @Resource
-    private CommonParamMapper commonParamMapper;
     @Resource
     private CacheManager cacheManager;
     @Value("${system.env.flag}")
     private String currentEnv;
-
-    /**
-     * 启动及手动刷新时，将当前环境的数据库参数替换到对应的 Redis Hash。
-     */
-    @PostConstruct
-    public void refresh() {
-        if (EnvUtil.isTaskMode()) {
-            return;
-        }
-        List<CommonParamDO> params = commonParamMapper.selectByEnv(currentEnv);
-        Map<String, String> values = new HashMap<>();
-        for (CommonParamDO param : params) {
-            values.put(param.getKey(), param.getValue());
-        }
-
-        replaceEnv(currentEnv, values);
-    }
-
-    /** 将数据库中各环境的参数分别刷新到对应的 Redis Hash。 */
-    public void refreshAll() {
-        Map<String, Map<String, String>> valuesByEnv = new HashMap<>();
-        for (CommonParamDO param : commonParamMapper.selectAll()) {
-            valuesByEnv.computeIfAbsent(param.getEnv(), env -> new HashMap<>())
-                    .put(param.getKey(), param.getValue());
-        }
-        valuesByEnv.putIfAbsent(currentEnv, new HashMap<>());
-        for (Map.Entry<String, Map<String, String>> entry : valuesByEnv.entrySet()) {
-            replaceEnv(entry.getKey(), entry.getValue());
-        }
-    }
-
-    /** 替换指定环境的缓存，并记录不含参数值的刷新结果。 */
-    private void replaceEnv(String env, Map<String, String> values) {
-        cacheManager.replaceHash(CACHE_KEY_PREFIX + env, values);
-        log.info("Common parameters refreshed, env: {}, count: {}", env, values.size());
-    }
 
     /**
      * 读取当前环境的参数。
@@ -100,5 +57,11 @@ public class CommonParamCache {
         }
         List<String> items = JSON.parseArray(value, String.class);
         return items == null ? defaultList : items;
+    }
+
+    /** 整场与精彩首次投稿失败后使用同一保留参数，缺失时沿用原默认值。 */
+    public int failedUploadHours() {
+        int hours = getInt(CommonParamKey.FAILED_UPLOAD_DELETE_HOURS, DEFAULT_FAILED_UPLOAD_HOURS);
+        return hours > 0 ? hours : DEFAULT_FAILED_UPLOAD_HOURS;
     }
 }

@@ -127,6 +127,13 @@ public class StreamerConfig {
      */
     private List<String> uploadPlatforms;
 
+    /** 精彩目标单独配置，禁止包含 B 站。 */
+    private List<String> highlightUploadPlatforms;
+    /** 精彩内容的公开主播名，缺省沿用 name；与内部环境/任务标识分离。 */
+    private String highlightCreatorName;
+    /** 已核实的游戏内昵称；不从公开主播名或候选第一帧猜测本人。 */
+    private String highlightGamePlayerName;
+
     /**
      * 指定的b站上传cookies
      */

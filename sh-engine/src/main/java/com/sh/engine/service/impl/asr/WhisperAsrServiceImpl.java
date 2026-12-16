@@ -7,6 +7,7 @@ import com.sh.engine.model.asr.AsrSegment;
 import com.sh.engine.model.ffmpeg.AudioExtractCmd;
 import com.sh.config.utils.EnvUtil;
 import com.sh.engine.task.ComputeTasks;
+import com.sh.engine.task.TaskType;
 import com.sh.engine.service.AsrService;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,21 +15,27 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Resource;
 
 /** Whisper 兼容 HTTP 转写（含 SenseVoice）；仅处理调用方已经召回的候选范围。 */
 @Service
 @ConditionalOnProperty(name = "asr.provider", havingValue = "whisper")
 public class WhisperAsrServiceImpl implements AsrService {
-    @javax.annotation.Resource private ComputeTasks computeTasks;
+    private static final int CAPACITY_WAIT_SECONDS = 30;
+    private final Semaphore localCapacity = new Semaphore(TaskType.ASR.getThreads());
+    @Resource private ComputeTasks computeTasks;
     @Value("${asr.whisper.url:}")
     private String url;
 
     private final OkHttpClient client = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build();
+            .connectTimeout(10, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(240, TimeUnit.SECONDS).build();
 
     @Override
     public List<AsrSegment> transcribeSegment(File video, int start, int end) {
@@ -64,7 +71,10 @@ public class WhisperAsrServiceImpl implements AsrService {
         if (audio == null || !audio.isFile() || offsetSeconds < 0 || url.trim().isEmpty()) {
             throw new IllegalArgumentException("Invalid Whisper audio or service URL");
         }
+        boolean acquired = false;
         try {
+            acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
+            if (!acquired) { throw new IllegalStateException("Local ASR capacity reached"); }
             HttpUrl endpoint = HttpUrl.parse(url);
             if (endpoint == null) {
                 throw new IllegalArgumentException("Invalid Whisper URL");
@@ -81,8 +91,13 @@ public class WhisperAsrServiceImpl implements AsrService {
                 }
                 return parse(response.body().string(), offsetSeconds);
             }
-        } catch (Exception error) {
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Local ASR admission interrupted", interrupted);
+        } catch (IOException | RuntimeException error) {
             throw new IllegalStateException("Whisper candidate transcription failed", error);
+        } finally {
+            if (acquired) { localCapacity.release(); }
         }
     }
 

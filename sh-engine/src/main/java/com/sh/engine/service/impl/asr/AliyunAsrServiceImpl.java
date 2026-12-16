@@ -48,7 +48,7 @@ import java.util.List;
 @Slf4j
 @ConditionalOnProperty(name = "asr.provider", havingValue = "aliyun", matchIfMissing = true)
 public class AliyunAsrServiceImpl implements AsrService {
-    @javax.annotation.Resource private ComputeTasks computeTasks;
+    @Resource private ComputeTasks computeTasks;
 
     @Value("${asr.aliyun.api-key:}")
     private String apiKey;

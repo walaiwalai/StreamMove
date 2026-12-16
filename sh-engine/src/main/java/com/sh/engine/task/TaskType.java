@@ -2,7 +2,6 @@ package com.sh.engine.task;
 
 public enum TaskType {
     OCR(2, 60),
-    YOLO(1, 60),
     ASR(1, 240),
     LLM(1, 600);
 

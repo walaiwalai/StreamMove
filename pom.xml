@@ -312,6 +312,14 @@
         </dependencies>
     </dependencyManagement>
 
+    <profiles>
+        <profile>
+            <id>java8-api</id>
+            <activation><jdk>[9,)</jdk></activation>
+            <properties><maven.compiler.release>8</maven.compiler.release></properties>
+        </profile>
+    </profiles>
+
     <build>
         <plugins>
             <plugin>

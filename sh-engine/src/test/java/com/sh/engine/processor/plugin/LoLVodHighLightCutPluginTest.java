@@ -1,38 +1,13 @@
 package com.sh.engine.processor.plugin;
-
-import com.sh.engine.model.highlight.core.HighlightCutPolicy;
-import com.sh.engine.model.highlight.core.HighlightEvent;
-import com.sh.engine.processor.plugin.highlight.lol.LolHighlightTimelineProvider;
-import org.junit.Assert;
+import com.sh.engine.constant.*;
 import org.junit.Test;
-
-import java.io.File;
-import java.util.Arrays;
+import static org.junit.Assert.*;
 
 public class LoLVodHighLightCutPluginTest {
-
-    @Test
-    public void shouldAddComboBonusForMultipleKillEvents() {
-        HighlightCutPolicy policy = new LoLVodHighLightCutPlugin().cutPolicy();
-        HighlightEvent firstKill = HighlightEvent.builder()
-                .sourceVideo(new File("P01.mp4"))
-                .secondFromVideoStart(10)
-                .eventType(LolHighlightTimelineProvider.SELF_KILL_EVENT)
-                .score(6f)
-                .positiveCount(1)
-                .confidence(1f)
-                .build();
-        HighlightEvent secondKill = HighlightEvent.builder()
-                .sourceVideo(new File("P01.mp4"))
-                .secondFromVideoStart(20)
-                .eventType(LolHighlightTimelineProvider.SELF_KILL_EVENT)
-                .score(6f)
-                .positiveCount(1)
-                .confidence(1f)
-                .build();
-
-        float score = policy.calculateClusterScore(Arrays.asList(firstKill, secondKill));
-
-        Assert.assertEquals(14f, score, 0.001f);
+    @Test public void retainsTheExistingPluginIdentityAndDriverContract() {
+        LoLVodHighLightCutPlugin plugin = new LoLVodHighLightCutPlugin();
+        assertEquals(ProcessPluginEnum.LOL_HL_VOD_CUT.getType(), plugin.getPluginName());
+        assertEquals(HighlightGame.LOL, plugin.game());
+        assertEquals(1, plugin.getMaxProcessParallel());
     }
 }

@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.engine.service.OcrService;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
@@ -9,8 +10,7 @@ import com.sh.engine.model.highlight.core.HighlightMaskPlan;
 import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
 import com.sh.engine.model.highlight.core.OcrTextDetection;
 import com.sh.engine.model.highlight.VideoInterval;
-import com.sh.engine.service.LlmService;
-import lombok.Data;
+import dev.langchain4j.data.message.TextContent;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
@@ -30,6 +30,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 对高光源视频执行少量全屏 OCR 和大模型广告分类，生成整场直播复用的蒙层计划。
@@ -42,13 +43,14 @@ public class HighlightAdvertisementMaskDetector {
     private static final int MAX_OCR_CANDIDATES_PER_FRAME = 120;
     private static final float MINIMUM_OCR_SCORE = 0.55f;
     private static final double MINIMUM_LLM_CONFIDENCE = 0.75;
+    private static final String PROMPT_VERSION = "advertisement-mask-v2";
 
     @Resource
     private FfmpegFrameExtractor frameExtractor;
     @Resource
-    private HighlightOcrClient ocrClient;
+    private OcrService ocrClient;
     @Resource
-    private LlmService llmService;
+    private HighlightModelClient model;
     @Resource
     private AdvertisementRegionResolver regionResolver;
 
@@ -58,9 +60,10 @@ public class HighlightAdvertisementMaskDetector {
      *
      * @param intervals     已按时间排序的 TopN 高光区间
      * @param workDirectory 当前高光插件的工作目录
+     * @param protectedIdentities 任务确认的公开身份文字；只保护完整匹配，不豁免含姓名的商品广告
      * @return 整场直播共用的广告蒙层计划
      */
-    public HighlightMaskPlan detect(List<? extends VideoInterval> intervals, File workDirectory) {
+    public HighlightMaskPlan detect(List<? extends VideoInterval> intervals, File workDirectory, Set<String> protectedIdentities) {
         if (intervals == null || intervals.isEmpty()) {
             return HighlightMaskPlan.empty();
         }
@@ -72,12 +75,17 @@ public class HighlightAdvertisementMaskDetector {
                         workDirectory.getAbsolutePath());
                 return HighlightMaskPlan.empty();
             }
-            Set<String> advertisementIds = classifyAdvertisements(candidates);
+            Set<String> identities = protectedIdentities.stream().filter(StringUtils::isNotBlank).map(String::trim)
+                    .collect(Collectors.toSet());
+            File audit = new File(workDirectory, "advertisement-mask");
+            Set<String> advertisementIds = classifyAdvertisements(candidates, identities, audit);
             HighlightMaskPlan plan = resolveMaskPlan(frames, candidates, advertisementIds);
+            HighlightModelClient.saveAudit(new File(audit, "validation.json"), plan);
             log.info("highlight advertisement mask resolved, path: {}, masks: {}",
                     workDirectory.getAbsolutePath(), JSON.toJSONString(plan.getMasks()));
             return plan;
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
+            HighlightModelClient.saveFailureAudit(new File(workDirectory, "advertisement-mask"), "mask_failed", e);
             log.warn("highlight advertisement detection failed, continue without mask, work path: {}",
                     workDirectory.getAbsolutePath(), e);
             return HighlightMaskPlan.empty();
@@ -184,9 +192,7 @@ public class HighlightAdvertisementMaskDetector {
                 continue;
             }
             String candidateId = String.format("F%02d-C%03d", frameIndex, candidates.size() + 1);
-            candidates.add(new OcrCandidate(
-                    candidateId, frameIndex, detection.getText().trim(), detection.getScore(), bounds,
-                    image.getWidth(), image.getHeight()));
+            candidates.add(new OcrCandidate(candidateId, frameIndex, detection, bounds, image));
         }
         return candidates;
     }
@@ -231,17 +237,23 @@ public class HighlightAdvertisementMaskDetector {
     /**
      * 让大模型仅返回广告候选编号；无法解析或低置信度判断不会进入蒙层范围。
      */
-    private Set<String> classifyAdvertisements(Map<String, OcrCandidate> candidates) {
-        AdvertisementClassificationResult result = llmService.chat(
-                buildPrompt(candidates), AdvertisementClassificationResult.class);
+    private Set<String> classifyAdvertisements(Map<String, OcrCandidate> candidates, Set<String> identities, File directory) throws IOException {
+        JSONObject result = model.request(Collections.singletonList(TextContent.from(buildPrompt(candidates)
+                        + "已确认的身份文字（完整匹配时不是广告，不豁免含姓名的商品推广）：" + JSON.toJSONString(identities))),
+                Collections.emptyMap(), directory, "advertisement_mask", PROMPT_VERSION);
         Set<String> advertisementIds = new LinkedHashSet<>();
-        if (result == null || result.getAdvertisements() == null) {
-            return advertisementIds;
-        }
-        for (AdvertisementDecision decision : result.getAdvertisements()) {
-            if (decision != null && candidates.containsKey(decision.getCandidateId())
-                    && decision.getConfidence() >= MINIMUM_LLM_CONFIDENCE) {
-                advertisementIds.add(decision.getCandidateId());
+        if (!(result.get("advertisements") instanceof List)) { throw new IOException("Invalid advertisement response"); }
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object item : result.getJSONArray("advertisements")) {
+            if (!(item instanceof JSONObject)) { throw new IOException("Invalid advertisement item"); }
+            JSONObject row = (JSONObject) item;
+            String id = row.getString("candidateId");
+            if (!(row.get("candidateId") instanceof String) || !candidates.containsKey(id) || !seen.add(id)
+                    || !(row.get("confidence") instanceof Number)) { throw new IOException("Invalid advertisement reference"); }
+            double confidence = row.getDoubleValue("confidence");
+            if (!Double.isFinite(confidence) || confidence < 0 || confidence > 1) { throw new IOException("Invalid advertisement confidence"); }
+            if (confidence >= MINIMUM_LLM_CONFIDENCE && !identities.contains(candidates.get(id).text.trim())) {
+                advertisementIds.add(id);
             }
         }
         return advertisementIds;
@@ -300,20 +312,6 @@ public class HighlightAdvertisementMaskDetector {
                 regions, firstFrame.getWidth(), firstFrame.getHeight());
     }
 
-    /** 大模型广告分类响应，仅属于当前适配器的结构化协议。 */
-    @Data
-    public static class AdvertisementClassificationResult {
-        private List<AdvertisementDecision> advertisements = Collections.emptyList();
-    }
-
-    /** 单个 OCR 候选项的广告判断；坐标始终以本地 OCR 为准。 */
-    @Data
-    public static class AdvertisementDecision {
-        private String candidateId;
-        private double confidence;
-        private String reason;
-    }
-
     private static final class FrameSample {
         private final File sourceVideo;
         private final int timestampSeconds;
@@ -347,20 +345,15 @@ public class HighlightAdvertisementMaskDetector {
         private final int frameWidth;
         private final int frameHeight;
 
-        private OcrCandidate(String id,
-                             int frameIndex,
-                             String text,
-                             float score,
-                             Rectangle bounds,
-                             int frameWidth,
-                             int frameHeight) {
+        private OcrCandidate(String id, int frameIndex, OcrTextDetection detection,
+                             Rectangle bounds, BufferedImage image) {
             this.id = id;
             this.frameIndex = frameIndex;
-            this.text = text;
-            this.score = score;
+            this.text = detection.getText().trim();
+            this.score = detection.getScore();
             this.bounds = bounds;
-            this.frameWidth = frameWidth;
-            this.frameHeight = frameHeight;
+            this.frameWidth = image.getWidth();
+            this.frameHeight = image.getHeight();
         }
     }
 }

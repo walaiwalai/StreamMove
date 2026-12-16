@@ -8,7 +8,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.LocalCacheManager;
 import com.sh.config.manager.StatusManager;
-import com.sh.engine.processor.uploader.QuarkPanUploader;
+import com.sh.engine.processor.uploader.UploadRequest;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.commons.io.IOUtils;
@@ -27,6 +27,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -90,19 +91,19 @@ public class AlistNetDiskCopyServiceImplTest {
     }
 
     private void enqueue(String... responses) {
-        java.util.Collections.addAll(replies, responses);
+        Collections.addAll(replies, responses);
     }
 
     @Test
     public void submitsOneSharedFileReauthenticatesAndRefreshesCloudBeforeSuccess() {
         enqueue("null", "[]", EMPTY, CREATED, "401", "{\"token\":\"fresh\"}", SUCCESS, MATCH, "null");
-        service.copyFileToNetDisk(QUARK_PAN, video);
+        service.copyFileToNetDisk(QUARK_PAN, video, "发布主播");
         assertTrue(calls.get(1).startsWith("GET /api/task/copy/undone "));
         String copy = calls.get(3);
         assertTrue(copy.startsWith("POST /api/fs/copy "));
         JSONObject payload = JSON.parseObject(copy.substring(copy.indexOf('{')));
         assertEquals("/本地存储/主播/场次", payload.getString("src_dir"));
-        assertEquals("/夸克云盘/主播/场次", payload.getString("dst_dir"));
+        assertEquals("/夸克云盘/发布主播/场次", payload.getString("dst_dir"));
         assertEquals("P 01.mp4", payload.getJSONArray("names").getString(0));
         assertFalse(payload.getBooleanValue("overwrite"));
         assertTrue(calls.get(4).startsWith("POST /api/task/copy/info?tid=job1 "));
@@ -110,8 +111,8 @@ public class AlistNetDiskCopyServiceImplTest {
         assertEquals(calls.get(4), calls.get(6));
         assertEquals("fresh", cache.get("alist_token"));
         assertTrue(calls.get(7).contains("\"refresh\":true"));
-        service.renameFileSuffix(QUARK_PAN, video, "zip");
-        assertTrue(calls.get(8).contains("/夸克云盘/主播/场次/P 01.mp4"));
+        service.renameFileSuffix(QUARK_PAN, video, "发布主播", "zip");
+        assertTrue(calls.get(8).contains("/夸克云盘/发布主播/场次/P 01.mp4"));
         assertTrue(calls.get(8).contains("P 01.zip"));
     }
 
@@ -120,7 +121,7 @@ public class AlistNetDiskCopyServiceImplTest {
         String name = "copy [/本地存储](/主播/场次/P 01.mp4) to [/夸克云盘](/主播/场次)";
         enqueue("null", "[{\"id\":\"other\",\"name\":\"" + name.replace("夸克云盘", "百度网盘")
                 + "\"},{\"id\":\"job1\",\"name\":\"" + name + "\"}]", SUCCESS, MATCH);
-        service.copyFileToNetDisk(QUARK_PAN, video);
+        service.copyFileToNetDisk(QUARK_PAN, video, "主播");
         assertEquals(4, calls.size());
         assertTrue(calls.get(2).contains("info?tid=job1"));
     }
@@ -128,7 +129,7 @@ public class AlistNetDiskCopyServiceImplTest {
     @Test
     public void existingFileRequiresMatchingSize() {
         enqueue("null", "[]", MATCH);
-        service.copyFileToNetDisk(QUARK_PAN, video);
+        service.copyFileToNetDisk(QUARK_PAN, video, "主播");
         assertEquals(3, calls.size());
     }
 
@@ -160,9 +161,13 @@ public class AlistNetDiskCopyServiceImplTest {
         assertEquals(4, calls.size());
     }
 
+    @Test(expected = IllegalArgumentException.class)
+    public void rejectsUploadRequestWithoutVideos() {
+        new UploadRequest(video.getParent(), Collections.emptyList(), null, null, "主播");
+    }
+
     @Test
-    public void noVideoOrEmptyFileCannotSucceed() throws Exception {
-        assertFalse(new QuarkPanUploader().upload(folder.newFolder("empty").getPath()));
+    public void emptyFileCannotSucceed() throws Exception {
         Files.write(video.toPath(), new byte[0]);
         expectFailure();
         assertTrue(calls.isEmpty());
@@ -282,7 +287,7 @@ public class AlistNetDiskCopyServiceImplTest {
 
     private void expectFailure() {
         try {
-            service.copyFileToNetDisk(QUARK_PAN, video);
+            service.copyFileToNetDisk(QUARK_PAN, video, "主播");
             fail("unexpected success");
         } catch (StreamerRecordException expected) {
             assertNotNull(expected.getErrorEnum());

@@ -1,50 +1,31 @@
 package com.sh.engine.processor.plugin.highlight.valorant;
 
-import org.junit.Assert;
+import com.sh.engine.model.highlight.core.HighlightEvidence.Event;
+import com.sh.engine.processor.plugin.highlight.RemoteHighlightRules;
 import org.junit.Test;
+import java.util.*;
+import static org.junit.Assert.*;
 
 public class ValorantEventDeduplicatorTest {
-    @Test
-    public void shouldDeduplicatePersistentKillFeedRow() {
-        ValorantEventDeduplicator deduplicator = new ValorantEventDeduplicator();
-
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 10, "Me Vandal Sova", 0x0FL));
-        Assert.assertTrue(deduplicator.isDuplicate(
-                "SELF_KILL", 12, "Me Vandal Sova", 0x0FL));
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 16, "Me Vandal Sova", 0x0FL));
+    @Test public void exactTextOrSimilarTextWithMatchingHashRequired() {
+        Event first = row("testname", 0L, 10);
+        assertTrue(ValorantEventDeduplicator.sameRow(first, row("testname", -1L, 11)));
+        assertFalse(ValorantEventDeduplicator.sameRow(first, row("stranger", 0L, 11)));
+        assertTrue(ValorantEventDeduplicator.sameRow(first, row("testnane", 1L, 11)));
+        assertFalse(ValorantEventDeduplicator.sameRow(first, row("testnane", -1L, 11)));
     }
 
-    @Test
-    public void shouldNotDeduplicateKillAndDeath() {
-        ValorantEventDeduplicator deduplicator = new ValorantEventDeduplicator();
-
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 10, "Me Vandal Sova", 0x0FL));
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_DEATH", 11, "Sova Vandal Me", 0x0FL));
+    @Test public void oneMatchPerFrameAndExpiry() {
+        List<Event> rows = new ArrayList<>();
+        for (double at : new double[]{10, 10, 12, 12, 17, 23}) {
+            ValorantEventDeduplicator.appendFeed(rows, row("target", 0L, at));
+        }
+        assertEquals(3, rows.size());
     }
 
-    @Test
-    public void shouldTolerateSmallOcrTextChanges() {
-        ValorantEventDeduplicator deduplicator = new ValorantEventDeduplicator();
-
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 10, "Me Vandal Sova", 0L));
-        Assert.assertTrue(deduplicator.isDuplicate(
-                "SELF_KILL", 12, "Me Vandal S0va", -1L));
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 13, "Jett Operator Reyna", -1L));
-    }
-
-    @Test
-    public void shouldUseImageHashWhenOcrTextIsDifferent() {
-        ValorantEventDeduplicator deduplicator = new ValorantEventDeduplicator();
-
-        Assert.assertFalse(deduplicator.isDuplicate(
-                "SELF_KILL", 10, "unreadable-one", 0x0FL));
-        Assert.assertTrue(deduplicator.isDuplicate(
-                "SELF_KILL", 12, "completely-different", 0x0FL));
+    private Event row(String text, long hash, double at) {
+        Event row = RemoteHighlightRules.event("feed", "self", text, at, at - 1);
+        row.setRowHash(hash);
+        return row;
     }
 }

@@ -37,6 +37,11 @@ public enum UploadPlatformEnum {
         return desc;
     }
 
+    /** 这些平台只接收明确交付的精彩成片，重试时无需保留整场分片。 */
+    public static boolean isHighlightOnly(String type) {
+        return DOU_YIN_WEB.type.equals(type) || WECHAT_VIDEO_WEB.type.equals(type) || MEI_TUAN_VIDEO.type.equals(type);
+    }
+
     public static UploadPlatformEnum of(String type) {
         for (UploadPlatformEnum value : UploadPlatformEnum.values()) {
             if (value.type.equals(type)) {

@@ -5,6 +5,8 @@ package com.sh.engine.constant;
  * @date 2023/1/25 19:07
  */
 public class RecordConstant {
+    /** 小型恢复依据；中间清理保留，最终清理整目录删除。 */
+    public static final String RECORD_METADATA_DIRECTORY = ".record-meta";
     public static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
     public static final String BILI_TOKEN_CHECK_URL_PREFIX = "https://api.snm0516.aisee" +

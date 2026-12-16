@@ -1,6 +1,7 @@
 package com.sh.engine.processor.uploader;
 
 import cn.hutool.core.io.FileUtil;
+import com.sh.config.configuration.DriverMode;
 import com.google.common.collect.Lists;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
@@ -38,6 +39,7 @@ import java.util.stream.Collectors;
  **/
 @Slf4j
 @Component
+@DriverMode
 public class BiliWebUploader extends Uploader {
     @Resource
     private MsgSendService msgSendService;
@@ -64,9 +66,10 @@ public class BiliWebUploader extends Uploader {
     }
 
     @Override
-    public boolean upload(String recordPath) throws Exception {
+    public boolean upload(UploadRequest request) throws Exception {
+        String recordPath = request.getRecordPath();
         // 0. 获取要上传的文件
-        List<File> localVideos = fetchUploadVideos(recordPath);
+        List<File> localVideos = fetchUploadVideos(request);
         if (CollectionUtils.isEmpty(localVideos)) {
             return true;
         }
@@ -179,11 +182,12 @@ public class BiliWebUploader extends Uploader {
      * @param recordPath 文件地址
      * @return 要上传的视频
      */
-    private List<File> fetchUploadVideos(String recordPath) {
+    private List<File> fetchUploadVideos(UploadRequest request) {
+        String recordPath = request.getRecordPath();
         long videoPartLimitSize = commonParamCache.getInt(CommonParamKey.VIDEO_PART_LIMIT_SIZE, 0) * 1024L * 1024L;
 
         // 遍历本地的录制文件（支持所有媒体格式）
-        List<File> allVideos = VideoFileUtil.listRecordedFiles(recordPath)
+        List<File> allVideos = request.getVideos()
                 .stream()
                 .sorted(Comparator.comparingLong(f -> {
                     if (f.getName().equals(RecordConstant.HL_VIDEO)) {

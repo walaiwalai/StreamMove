@@ -8,6 +8,10 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * @Author caiwen
@@ -18,6 +22,10 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @Builder
 public class RecordContext {
+    /** 本轮处理阶段交付的媒体，失败或无媒体目录不进入上传。 */
+    @Builder.Default
+    private Map<String, List<File>> processedRecordFiles = new LinkedHashMap<>();
+
     /**
      * 渠道
      */

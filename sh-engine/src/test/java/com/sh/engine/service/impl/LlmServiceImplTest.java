@@ -1,6 +1,8 @@
 package com.sh.engine.service.impl;
 
 import cn.hutool.extra.spring.SpringUtil;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.core.env.MapPropertySource;
@@ -8,9 +10,13 @@ import org.springframework.core.env.MapPropertySource;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
+import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.TextContent;
+import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.output.FinishReason;
+import dev.langchain4j.model.output.Response;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -19,26 +25,33 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 
 public class LlmServiceImplTest {
     private ApplicationContext previousContext;
     private StaticApplicationContext roleContext;
-    @org.junit.Before
+    @Before
     public void taskRole() {
         previousContext = SpringUtil.getApplicationContext();
         roleContext = new StaticApplicationContext();
         roleContext.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role",
-                java.util.Collections.singletonMap("streammove.mode", "task")));
+                Collections.singletonMap("streammove.mode", "task")));
         new SpringUtil().setApplicationContext(roleContext);
         try { start(); } catch (Exception error) { throw new IllegalStateException(error); }
     }
-    @org.junit.After
+    @After
     public void restoreRole() {
         new SpringUtil().setApplicationContext(previousContext);
         roleContext.close();
@@ -84,6 +97,9 @@ public class LlmServiceImplTest {
             assertNull(request.getHeader("Cookie"));
             JSONObject body = JSON.parseObject(request.getBody().readUtf8());
             assertEquals("self-hosted-vision", body.getString("model"));
+            assertTrue(body.containsKey("temperature"));
+            assertEquals(0d, body.getDoubleValue("temperature"), 0d);
+            assertEquals("json_object", body.getJSONObject("response_format").getString("type"));
             JSONArray messages = body.getJSONArray("messages");
             assertEquals(1, messages.size());
             assertEquals("user", messages.getJSONObject(0).getString("role"));
@@ -105,6 +121,34 @@ public class LlmServiceImplTest {
         assertEquals("/v1/chat/completions", request.getPath());
         JSONObject body = JSON.parseObject(request.getBody().readUtf8());
         assertEquals("ordinary text request", body.getJSONArray("messages").getJSONObject(0).getString("content"));
+    }
+
+    @Test public void imageRequestsRequireJsonAndLeaveTextRequestsUnchanged() throws Exception {
+        JSONObject answer = new JSONObject(); answer.put("reason", "Picture contains \"TEST\"");
+        server.enqueue(reply("stop", answer.toJSONString()));
+        List<Content> content = new ArrayList<>();
+        content.add(TextContent.from("Return a JSON object")); content.add(ImageContent.from("data:image/png;base64,AQID"));
+        JSONObject result = service.chat(content);
+        assertEquals("json_object", result.getString("responseFormat"));
+        assertEquals(answer, JSON.parseObject(result.getString("finalResponse")));
+        JSONObject body = JSON.parseObject(server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        assertEquals("json_object", body.getJSONObject("response_format").getString("type"));
+        assertEquals("data:image/png;base64,AQID", body.getJSONArray("messages").getJSONObject(0)
+                .getJSONArray("content").getJSONObject(1).getJSONObject("image_url").getString("url"));
+        server.enqueue(reply("stop", "prefix {\"ok\":true} suffix"));
+        assertTrue(service.chat("ordinary text request", JSONObject.class).getBooleanValue("ok"));
+        body = JSON.parseObject(server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        assertFalse(body.containsKey("response_format"));
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test public void unsupportedJsonModeFailsWithoutRemovingTheConstraintOrRetrying() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(400).setHeader("Content-Type", "application/json")
+                .setBody("{\"error\":{\"message\":\"unsupported response_format\",\"type\":\"invalid_request_error\"}}"));
+        expectMultimodalFailure();
+        assertEquals(1, server.getRequestCount());
+        JSONObject body = JSON.parseObject(server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        assertEquals("json_object", body.getJSONObject("response_format").getString("type"));
     }
 
     @Test public void ossDataUrlIsForwardedAsAnImageWithoutDoubleEncoding() throws Exception {
@@ -145,6 +189,48 @@ public class LlmServiceImplTest {
         assertEquals(0, server.getRequestCount());
     }
 
+    @Test public void directFineReviewAndTextWorkerShareCapacityAndRestoreInterruptedWaiter() throws Exception {
+        ChatLanguageModel vision = Mockito.mock(ChatLanguageModel.class);
+        ChatLanguageModel text = Mockito.mock(ChatLanguageModel.class);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Mockito.when(vision.generate(ArgumentMatchers.anyList())).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) { throw new AssertionError("Model gate timed out"); }
+            return Response.from(AiMessage.from("{\"ok\":true}"),
+                    null, FinishReason.STOP);
+        });
+        Mockito.when(text.generate(ArgumentMatchers.anyString())).thenReturn("{\"ok\":true}");
+        Field model = LlmServiceImpl.class.getDeclaredField("multimodalModel");
+        model.setAccessible(true); model.set(service, vision);
+        model = LlmServiceImpl.class.getDeclaredField("chatModel"); model.setAccessible(true); model.set(service, text);
+        Field capacity = LlmServiceImpl.class.getDeclaredField("localCapacity"); capacity.setAccessible(true);
+        Semaphore permit = (Semaphore) capacity.get(service);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> waiter = new AtomicReference<>();
+        try {
+            Future<JSONObject> fine = pool.submit(() -> service.chat(Collections.singletonList(TextContent.from("fine"))));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            Future<Boolean> worker = pool.submit(() -> {
+                waiter.set(Thread.currentThread());
+                try { service.chat("worker", JSONObject.class); return false; }
+                catch (IllegalStateException interrupted) {
+                    return interrupted.getCause() instanceof InterruptedException && Thread.currentThread().isInterrupted();
+                }
+            });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!permit.hasQueuedThreads() && System.nanoTime() < deadline) { Thread.yield(); }
+            assertTrue("Text call bypassed shared capacity", permit.hasQueuedThreads());
+            waiter.get().interrupt();
+            assertTrue(worker.get(3, TimeUnit.SECONDS));
+            Mockito.verifyZeroInteractions(text);
+            release.countDown();
+            assertEquals("STOP", fine.get(3, TimeUnit.SECONDS).getString("finishReason"));
+            assertTrue(service.chat("retry", JSONObject.class).getBooleanValue("ok"));
+            assertEquals(1, permit.availablePermits());
+        } finally { release.countDown(); pool.shutdownNow(); }
+    }
+
     private void expectMultimodalFailure() throws Exception {
         try { service.chat(Collections.singletonList(TextContent.from("review"))); fail("incomplete reply accepted"); }
         catch (IOException expected) { assertFalse(expected.toString().contains("test-model-key")); }
@@ -158,8 +244,8 @@ public class LlmServiceImplTest {
         return new MockResponse().setHeader("Content-Type", "application/json").setBody(body.toJSONString());
     }
 
-    private void set(String name, String value) throws Exception {
-        java.lang.reflect.Field field = LlmServiceImpl.class.getDeclaredField(name);
+    private void set(String name, Object value) throws Exception {
+        Field field = LlmServiceImpl.class.getDeclaredField(name);
         field.setAccessible(true); field.set(service, value);
     }
 }

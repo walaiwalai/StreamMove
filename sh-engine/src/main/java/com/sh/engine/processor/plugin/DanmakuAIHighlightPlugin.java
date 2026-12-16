@@ -132,7 +132,8 @@ public class DanmakuAIHighlightPlugin implements VideoProcessPlugin {
 
         File workDirectory = new File(recordPath,
                 ".highlight-work/" + getPluginName().toLowerCase(Locale.ROOT));
-        HighlightMaskPlan maskPlan = advertisementMaskDetector.detect(intervals, workDirectory);
+        HighlightMaskPlan maskPlan = advertisementMaskDetector.detect(intervals, workDirectory,
+                Collections.singleton(StreamerInfoHolder.getCurStreamerName()));
 
         // Merge video
         boolean success = videoMergeService.mergeHighlightWithCover(

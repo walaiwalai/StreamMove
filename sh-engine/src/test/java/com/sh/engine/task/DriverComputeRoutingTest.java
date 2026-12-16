@@ -1,5 +1,7 @@
 package com.sh.engine.task;
 
+import com.sh.engine.model.highlight.core.GameFrameDetection;
+import com.sh.engine.constant.HighlightGame;
 import cn.hutool.extra.spring.SpringUtil;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.engine.service.OcrService;
@@ -55,16 +57,20 @@ public class DriverComputeRoutingTest {
         List<Content> content=Collections.singletonList(TextContent.from("review")); when(tasks.chat(content)).thenReturn(answer);
         assertSame(answer,service.chat(content)); verify(tasks,times(2)).chatText("text"); verify(tasks).chat(content);
     }
-    @Test public void lolDetailDetectionUsesYoloQueueInsteadOfOldOcrHost() throws Exception {
-        com.sh.engine.processor.plugin.highlight.HighlightOcrClient client = new com.sh.engine.processor.plugin.highlight.HighlightOcrClient();
-        set(client,"computeTasks",tasks);
-        byte[] image={1,2};
-        com.sh.engine.model.highlight.lol.LoLPicData.HeroKillOrAssistDetail result =
-                new com.sh.engine.model.highlight.lol.LoLPicData.HeroKillOrAssistDetail(Collections.emptyList(),Collections.emptyList());
-        when(tasks.withImage(eq(TaskType.YOLO),eq(image),eq("frame.jpg"),any())).thenReturn(result);
-        assertSame(result,client.recognizeKillDetail(image,"frame.jpg"));
-        verify(tasks).withImage(eq(TaskType.YOLO),eq(image),eq("frame.jpg"),any());
+    @Test
+    public void gameFramesUseOneRemoteBatchPerGame() throws Exception {
+        OcrService service = new OcrService();
+        set(service, "computeTasks", tasks);
+        List<byte[]> images = Arrays.asList(new byte[]{1}, new byte[]{2});
+        for (HighlightGame game : HighlightGame.values()) {
+            List<GameFrameDetection> result = Arrays.asList(mock(GameFrameDetection.class), mock(GameFrameDetection.class));
+            when(tasks.detectFrames(game, images)).thenReturn(result);
+            assertSame(result, service.detectFrames(game, images));
+            verify(tasks).detectFrames(game, images);
+        }
+        verifyNoMoreInteractions(tasks);
     }
+
     private void set(Object bean,String name,Object value) throws Exception {
         Field field=bean.getClass().getDeclaredField(name);field.setAccessible(true);field.set(bean,value);
     }

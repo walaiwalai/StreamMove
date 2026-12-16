@@ -1,8 +1,9 @@
 package com.sh.config.controller;
 
+import com.sh.config.configuration.DriverMode;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.base.Preconditions;
-import com.sh.config.manager.CommonParamCache;
+import com.sh.config.manager.CommonParamRefresher;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.LocalCacheManager;
 import com.sh.config.manager.StatusManager;
@@ -25,6 +26,7 @@ import java.lang.management.MemoryUsage;
  **/
 @Slf4j
 @Controller
+@DriverMode
 @RequestMapping("/sys")
 public class SysController {
     private static final String REFRESH_TOKEN = "sys-refresh";
@@ -37,7 +39,7 @@ public class SysController {
     @Resource
     private StatusManager statusManager;
     @Resource
-    private CommonParamCache commonParamCache;
+    private CommonParamRefresher commonParamRefresher;
 
     @RequestMapping(value = "/refresh", method = {RequestMethod.POST})
     @ResponseBody
@@ -70,7 +72,7 @@ public class SysController {
     @ResponseBody
     public String refreshCommonParam(@RequestBody JSONObject requestBody) {
         Preconditions.checkArgument(StringUtils.equals(requestBody.getString("token"), REFRESH_TOKEN), "token invalid");
-        commonParamCache.refresh();
+        commonParamRefresher.refresh();
         return "ok";
     }
 
@@ -79,7 +81,7 @@ public class SysController {
     @ResponseBody
     public String refreshAllCommonParams(@RequestBody JSONObject requestBody) {
         Preconditions.checkArgument(StringUtils.equals(requestBody.getString("token"), REFRESH_TOKEN), "token invalid");
-        commonParamCache.refreshAll();
+        commonParamRefresher.refreshAll();
         return "ok";
     }
 }

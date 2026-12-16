@@ -25,6 +25,10 @@ public class StreamerExtraDO {
      * 抖音上传信息
      */
     private DouyinUploadInfoDO douyinUploadInfo;
+    /** 精彩发布目标，与整场 uploadPlatforms 分离。 */
+    private List<String> highlightUploadPlatforms;
+    private String highlightCreatorName;
+    private String highlightGamePlayerName;
     private List<String> certainVodUrls;
     private boolean onlyAudio;
     /**

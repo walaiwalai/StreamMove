@@ -7,6 +7,14 @@ import java.io.File;
 import java.util.List;
 
 public interface VideoMergeService {
+    int COVER_SECONDS = 1;
+
+    /** 合成预期时长只由保留区间和片头决定，不从合成结果倒推。 */
+    static double highlightDuration(List<VideoInterval> intervals) {
+        return COVER_SECONDS + intervals.stream()
+                .mapToDouble(interval -> interval.getSecondToVideoEnd() - interval.getSecondFromVideoStart()).sum();
+    }
+
     /**
      * 合并多个视频（视频同帧数，同分辨率）
      *

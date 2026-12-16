@@ -1,87 +1,66 @@
 package com.sh.engine.processor.plugin.highlight.valorant;
 
-import org.apache.commons.lang3.StringUtils;
+import com.sh.engine.model.highlight.core.HighlightEvidence.Event;
 
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
-import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * 在单个源视频内，根据 OCR 文字和击杀行图像指纹去除持续显示的重复事件。
  */
 class ValorantEventDeduplicator {
     private static final int DUPLICATE_WINDOW_SECONDS = 5;
+    private static final double FRAGMENT_GAP_SECONDS = 1.1;
     private static final double MIN_TEXT_SIMILARITY = 0.70;
     private static final double MAX_HASH_DISTANCE = 0.35;
-    private static final int HASH_WIDTH = 9;
-    private static final int HASH_HEIGHT = 8;
 
-    private final List<RecentEvent> history = new ArrayList<>();
-
-    /**
-     * 同类型事件在 5 秒内文字相似或图像相似时视为击杀栏的持续显示。
-     * 不同类型的击杀和死亡不会互相去重。
-     */
-    boolean isDuplicate(String eventType, double second, String text, long imageHash) {
-        Iterator<RecentEvent> iterator = history.iterator();
-        while (iterator.hasNext()) {
-            if (second - iterator.next().second > DUPLICATE_WINDOW_SECONDS) {
-                iterator.remove();
-            }
-        }
-
-        String normalizedText = normalize(text);
-        for (RecentEvent recent : history) {
-            if (!recent.eventType.equals(eventType)) {
+    /** 精审按同帧可见条数合并持续战报；短暂漏识别不重计，同目标同时两条仍保留复活后的再次击杀。 */
+    static void appendFeed(List<Event> events, Event observation) {
+        for (int i = events.size() - 1; i >= 0; i--) {
+            Event prior = events.get(i);
+            // 结算后战报仍会短暂停留，不能把原行重复记给下一回合。
+            if ("boundary".equals(prior.getKind()) && !"score".equals(prior.getTarget())) { break; }
+            double gap = observation.getFirstSeen() - prior.getLastSeen();
+            if (gap < 0 || gap > DUPLICATE_WINDOW_SECONDS || !prior.getKind().equals(observation.getKind())
+                    || !prior.getActor().equals(observation.getActor()) || !sameRow(prior, observation)) {
                 continue;
             }
-            boolean sameText = StringUtils.isNotBlank(normalizedText)
-                    && textSimilarity(normalizedText, recent.normalizedText)
-                    >= MIN_TEXT_SIMILARITY;
-            boolean sameImage = hashDistance(imageHash, recent.imageHash)
-                    <= MAX_HASH_DISTANCE;
-            if (sameText || sameImage) {
-                return true;
+            if (gap > 0) {
+                prior.setLastSeen(observation.getLastSeen());
+                return;
             }
         }
-
-        history.add(new RecentEvent(eventType, second, normalizedText, imageHash));
-        return false;
+        events.add(observation);
     }
 
-    /**
-     * 生成 64 位差异哈希；相邻灰度变化相同的击杀行会得到接近的指纹。
-     */
-    static long differenceHash(BufferedImage source) {
-        BufferedImage resized = new BufferedImage(
-                HASH_WIDTH, HASH_HEIGHT, BufferedImage.TYPE_BYTE_GRAY);
-        Graphics2D graphics = resized.createGraphics();
-        try {
-            graphics.setRenderingHint(
-                    RenderingHints.KEY_INTERPOLATION,
-                    RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            graphics.drawImage(source, 0, 0, HASH_WIDTH, HASH_HEIGHT, null);
-        } finally {
-            graphics.dispose();
-        }
-
-        long hash = 0L;
-        int bit = 0;
-        for (int y = 0; y < HASH_HEIGHT; y++) {
-            for (int x = 0; x < HASH_WIDTH - 1; x++) {
-                int left = resized.getRaster().getSample(x, y, 0);
-                int right = resized.getRaster().getSample(x + 1, y, 0);
-                if (left > right) {
-                    hash |= 1L << bit;
-                }
-                bit++;
+    /** 单帧残缺名紧邻唯一稳定完整名且未同帧出现时，不足以证明新增击杀；保留原观察供审片。 */
+    static void suppressAmbiguousFragments(List<Event> events) {
+        for (Event fragment : events) {
+            if (fragment.getDeltaKills() == null || fragment.getDeltaKills() != 1
+                    || fragment.getFirstSeen() != fragment.getLastSeen()) { continue; }
+            int matches = 0;
+            for (Event complete : events) {
+                if (!complete.getKind().equals(fragment.getKind()) || !complete.getActor().equals(fragment.getActor())
+                        || complete.getFirstSeen() == complete.getLastSeen()
+                        || complete.getTarget().length() <= fragment.getTarget().length()) { continue; }
+                double gap = Math.max(complete.getFirstSeen() - fragment.getLastSeen(),
+                        fragment.getFirstSeen() - complete.getLastSeen());
+                if (gap > 0 && gap <= FRAGMENT_GAP_SECONDS
+                        && (complete.getTarget().startsWith(fragment.getTarget())
+                        || complete.getTarget().endsWith(fragment.getTarget()))) { matches++; }
+            }
+            if (matches == 1) {
+                fragment.setDeltaKills(0);
+                fragment.setEligible(false);
             }
         }
-        return hash;
+    }
+
+    /** 文字完全相同，或文字与行指纹同时吻合，才把两次观察当成同一行。 */
+    static boolean sameRow(Event prior, Event row) {
+        if (prior.getTarget().equals(row.getTarget())) { return true; }
+        return prior.getRowHash() != null && row.getRowHash() != null
+                && hashDistance(prior.getRowHash(), row.getRowHash()) <= MAX_HASH_DISTANCE
+                && textSimilarity(prior.getTarget(), row.getTarget()) >= MIN_TEXT_SIMILARITY;
     }
 
     private static double hashDistance(long first, long second) {
@@ -113,26 +92,4 @@ class ValorantEventDeduplicator {
         return 1.0 - previous[second.length()] / (double) Math.max(first.length(), second.length());
     }
 
-    private String normalize(String text) {
-        return StringUtils.defaultString(text)
-                .toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9\\u4e00-\\u9fa5]+", "");
-    }
-
-    private static class RecentEvent {
-        private final String eventType;
-        private final double second;
-        private final String normalizedText;
-        private final long imageHash;
-
-        private RecentEvent(String eventType,
-                            double second,
-                            String normalizedText,
-                            long imageHash) {
-            this.eventType = eventType;
-            this.second = second;
-            this.normalizedText = normalizedText;
-            this.imageHash = imageHash;
-        }
-    }
 }

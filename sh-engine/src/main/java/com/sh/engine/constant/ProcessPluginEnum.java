@@ -26,6 +26,8 @@ public enum ProcessPluginEnum {
     LOL_HL_VOD_CUT("LOL_HL_VOD_CUT_V2", "英雄联盟高光剪辑", false, 9),
     VALORANT_HL_VOD_CUT("VALORANT_HL_VOD_CUT", "无畏契约高光剪辑", false, 10),
 
+    DELTA_HL_VOD_CUT("DELTA_HL_VOD_CUT", "三角洲行动高光剪辑", false, 11),
+
     THUMBNAIL_GEN("THUMBNAIL_GEN", "视频封面生成", false, 15),
     ;
 
@@ -85,6 +87,11 @@ public enum ProcessPluginEnum {
                 }
                 allPlugins.add(pluginEnum);
             }
+        }
+
+        // 游戏任务由 task 制作成片。仅配置旧弹幕剪辑的主播仍沿用原流程。
+        if (Arrays.stream(HighlightGame.values()).anyMatch(game -> plugins != null && plugins.contains(game.getPlugin()))) {
+            allPlugins.removeIf(plugin -> plugin == DAN_MU_HL_VOD_CUT);
         }
 
         // 按照order排序

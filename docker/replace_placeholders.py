@@ -35,6 +35,10 @@ def replace_placeholders(config, java_config_file_path):
         elif separator:
             content = content.replace(f'${{{placeholder}}}', default)
 
+    if config.get('streammove.mode', 'driver').strip().lower() == 'task':
+        content = '\n'.join(line for line in content.splitlines()
+                            if not line.strip().startswith(('spring.datasource.', 'mybatis.'))) + '\n'
+
     with open(java_config_file_path, 'w') as file:
         file.write(content)
 

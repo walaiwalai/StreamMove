@@ -2,6 +2,7 @@ package com.sh.engine.model.ffmpeg;
 
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import java.util.Arrays;
 
 /**
  * 视频大小检查命令
@@ -17,8 +18,8 @@ public class VideoSizeDetectCmd extends AbstractCmd {
     private int height;
 
     public VideoSizeDetectCmd(String filePath) {
-        super("ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \""
-                + filePath + "\"");
+        super(Arrays.asList("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=width,height", "-of", "csv=p=0", filePath), null);
     }
 
     @Override

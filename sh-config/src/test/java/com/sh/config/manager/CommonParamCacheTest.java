@@ -1,14 +1,12 @@
 package com.sh.config.manager;
 
-import cn.hutool.extra.spring.SpringUtil;
-import org.junit.After;
-import org.springframework.context.ApplicationContext;
 import com.sh.config.mapper.CommonParamMapper;
-import org.springframework.core.env.Environment;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.dao.CommonParamDO;
 import org.junit.Before;
 import org.junit.Test;
+import static org.junit.Assert.fail;
+import static org.junit.Assert.assertTrue;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
@@ -26,37 +24,21 @@ import static org.mockito.Mockito.when;
 
 public class CommonParamCacheTest {
     private CommonParamCache cache;
+    private CommonParamRefresher refresher;
     private CommonParamMapper mapper;
     private CacheManager cacheManager;
-    private Environment environment;
-    private ApplicationContext previousContext;
 
     @Before
     public void setUp() throws Exception {
         cache = new CommonParamCache();
-        environment = mock(Environment.class);
-        when(environment.getProperty("streammove.mode", String.class)).thenReturn("driver");
-        previousContext = SpringUtil.getApplicationContext();
-        ApplicationContext context = mock(ApplicationContext.class);
-        when(context.getEnvironment()).thenReturn(environment);
-        new SpringUtil().setApplicationContext(context);
+        refresher = new CommonParamRefresher();
         mapper = mock(CommonParamMapper.class);
         cacheManager = mock(CacheManager.class);
-        setField("commonParamMapper", mapper);
+        setRefresherField("commonParamMapper", mapper);
         setField("cacheManager", cacheManager);
+        setRefresherField("cacheManager", cacheManager);
+        setRefresherField("currentEnv", "prod");
         setField("currentEnv", "prod");
-    }
-
-    @After
-    public void restoreContext() {
-        new SpringUtil().setApplicationContext(previousContext);
-    }
-
-    @Test
-    public void taskStartupDoesNotLoadOrReplaceBusinessParameters() throws Exception {
-        when(environment.getProperty("streammove.mode", String.class)).thenReturn("task");
-        cache.refresh();
-        org.mockito.Mockito.verifyZeroInteractions(mapper, cacheManager);
     }
 
     @Test
@@ -74,7 +56,7 @@ public class CommonParamCacheTest {
         CommonParamDO prod = param("prod", "biliSeasonCoverUrl", "covers/season.jpg");
         when(mapper.selectByEnv("prod")).thenReturn(Collections.singletonList(prod));
 
-        cache.refresh();
+        refresher.refresh();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> values = ArgumentCaptor.forClass(Map.class);
@@ -88,7 +70,7 @@ public class CommonParamCacheTest {
     public void emptySnapshotRemovesOldParameters() {
         when(mapper.selectByEnv("prod")).thenReturn(Collections.emptyList());
 
-        cache.refresh();
+        refresher.refresh();
 
         verify(cacheManager).replaceHash("streamCommonParam:prod", Collections.emptyMap());
     }
@@ -100,7 +82,7 @@ public class CommonParamCacheTest {
                 param("o1-2", "maxRecordingCount", "4"),
                 param("o1-2", "biliSeasonCoverUrl", "pic/season_bg.png")));
 
-        cache.refreshAll();
+        refresher.refreshAll();
 
         Map<String, String> prod = Collections.singletonMap("maxRecordingCount", "2");
         Map<String, String> o12 = new HashMap<>();
@@ -115,7 +97,7 @@ public class CommonParamCacheTest {
         when(mapper.selectAll()).thenReturn(Collections.singletonList(
                 param("o1-2", "maxRecordingCount", "4")));
 
-        cache.refreshAll();
+        refresher.refreshAll();
 
         verify(cacheManager).replaceHash("streamCommonParam:prod", Collections.emptyMap());
         verify(cacheManager).replaceHash("streamCommonParam:o1-2",
@@ -152,9 +134,28 @@ public class CommonParamCacheTest {
         return param;
     }
 
+    private void setRefresherField(String name, Object value) throws Exception {
+        Field field = CommonParamRefresher.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(refresher, value);
+    }
+
     private void setField(String name, Object value) throws Exception {
         Field field = CommonParamCache.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(cache, value);
+    }
+
+    @Test public void nextPublicationReadsTheCurrentRetentionWithoutHidingReadFailures() {
+        when(cacheManager.getHashValue("streamCommonParam:prod", "failedUploadDeleteHours"))
+                .thenReturn(null, "48", "0", "invalid")
+                .thenThrow(new IllegalStateException("unavailable"));
+        assertEquals(24, cache.failedUploadHours());
+        assertEquals(48, cache.failedUploadHours());
+        assertEquals(24, cache.failedUploadHours());
+        try { cache.failedUploadHours(); fail("Invalid value accepted"); }
+        catch (NumberFormatException expected) { assertTrue(expected.getMessage().contains("invalid")); }
+        try { cache.failedUploadHours(); fail("Read failure masked"); }
+        catch (IllegalStateException expected) { assertEquals("unavailable", expected.getMessage()); }
     }
 }
