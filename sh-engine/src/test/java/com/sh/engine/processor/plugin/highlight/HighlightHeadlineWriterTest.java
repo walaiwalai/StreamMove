@@ -176,6 +176,9 @@ public class HighlightHeadlineWriterTest {
         List<HighlightClipReview> selected = Collections.singletonList(clip("lead.mp4", 9));
         String title = writer.write(context(), selected, work).getTitle();
         assertEquals("英雄联盟｜示例｜这波操作，真敢打！", title);
+        HighlightReviewCheckpoint reviews = new HighlightReviewCheckpoint();
+        reviews.save(work, "review", selected);
+        selected = reviews.load(selected.get(0).getSource(), work, "review").get();
         // 审计中的脱敏允许改变哈希外观，不能成为恢复依据。
         JSONObject audit = read("headline/final.json");
         audit.put("signature", "[redacted-phone]");
@@ -242,13 +245,9 @@ public class HighlightHeadlineWriterTest {
             return result;
         });
         ocr = mock(OcrService.class);
-        when(ocr.recognizeBatch(anyList(), anyList())).thenAnswer(call -> {
-            List<List<OcrTextDetection>> result = new ArrayList<>();
-            for (Object ignored : (List<?>) call.getArgument(0)) {
-                result.add(Collections.singletonList(new OcrTextDetection("CURRENT_SCREEN", .99f, Collections.emptyList())));
-            }
-            return result;
-        });
+        List<OcrTextDetection> detected = Collections.singletonList(new OcrTextDetection("CURRENT_SCREEN", .99f, Collections.emptyList()));
+        when(ocr.recognizeBatch(anyList(), anyList())).thenAnswer(call ->
+                Collections.nCopies(((List<?>) call.getArgument(0)).size(), detected));
         set(writer, "frames", frames); set(writer, "ocr", ocr);
     }
     @Test public void headlineWritesOnlyTheLeadingHighlightAndAuditsTheEditorialCheck() throws Exception {
@@ -481,12 +480,15 @@ public class HighlightHeadlineWriterTest {
         when(llm.chat(anyList())).thenReturn(response("{\"candidates\":["
                 + "{\"title\":\"拿下击杀后一秒被终结\",\"focusId\":\"lead/action-001\"},"
                 + "{\"title\":\"被终结时血量只剩71\",\"focusId\":\"lead/action-001\"},"
-                + "{\"title\":\"只剩12点血还敢回头？\",\"focusId\":\"lead/action-001\"}]}"),
-                response("{\"title\":\"残血还往回打，怎么敢的？\",\"focusId\":\"lead/action-001\"}"),
+                + "{\"title\":\"只剩十二血还敢回头？\",\"focusId\":\"lead/action-001\"}]}"),
+                response("{candidates:[{title:'血量只剩十二还敢回头？',focusId:'lead/action-001'},"
+                        + "{title:'残血还往回打，怎么敢的？',focusId:'lead/action-001'}]}"),
                 response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"end\"],"
                         + "\"grounded\":true,\"engaging\":true,\"reason\":\"visible action\"}"));
         HighlightHeadlineWriter.Headline result = writer.write(context(), Collections.singletonList(clip("lead.mp4", 8)), work);
         assertEquals("英雄联盟｜示例｜残血还往回打，怎么敢的？", result.getTitle());
+        JSONArray revision = read("headline/draft-revision/request.json").getJSONArray("text");
+        assertTrue(revision.getString(revision.size() - 1).contains("不要写任何数字"));
         assertFalse(new File(work, "headline/check/request.json").exists());
         verify(llm, times(3)).chat(anyList());
     }

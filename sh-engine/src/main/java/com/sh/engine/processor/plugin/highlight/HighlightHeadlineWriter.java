@@ -6,6 +6,7 @@ import com.sh.engine.service.OcrService;
 import com.sh.engine.model.highlight.VideoInterval;
 import com.alibaba.fastjson.*;
 import com.alibaba.fastjson.annotation.JSONField;
+import com.alibaba.fastjson.serializer.SerializerFeature;
 import com.sh.config.utils.FileStoreUtil;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.model.highlight.core.HighlightClipReview.*;
@@ -25,7 +26,7 @@ import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.*;
 @Component
 @Slf4j
 public class HighlightHeadlineWriter {
-    private static final String VERSION = "audience-retained-evidence-v28";
+    private static final String VERSION = "audience-retained-evidence-v29";
     private static final int MAX_BODY_LENGTH = 24;
     // 成片和各发布平台共用一个标题，含前缀不超过最短平台上限。
     private static final int MAX_TITLE_LENGTH = 30;
@@ -35,8 +36,12 @@ public class HighlightHeadlineWriter {
     private static final int MAX_SCREEN_TEXTS = 24;
     private static final float MIN_SCREEN_CONFIDENCE = .85f;
     private static final double MIN_SCENE_INTERVAL_SECONDS = .2;
+    private static final String SNAPSHOT_REJECTION = "抽帧不能证明精确耗时、结局血量、因果或对战人数，不写这些信息。";
+    // “一血”也表示首杀，单独出现时不能当作剩余血量。
     private static final Pattern SNAPSHOT_QUANTITY = Pattern.compile(
-            "[\\p{Nd}零〇一二两三四五六七八九十百半]\\s*(?:秒|[点滴]血)|\\p{Nd}\\s*(?:血|HP)|(?:血量|HP)\\s*(?:只剩|仅剩|剩下|剩|还有|为)?\\s*\\p{Nd}",
+            "[\\p{Nd}零〇一二两三四五六七八九十百半]\\s*(?:秒|[点滴]血)|"
+            + "(?:[\\p{Nd}零〇二两三四五六七八九十百]|[剩余十]一)\\s*(?:血|HP)|一\\s*HP|"
+            + "(?:血量|HP)\\s*(?:\\p{Nd}|(?:只剩|仅剩|剩下|剩|还有|为)\\s*[\\p{Nd}零〇一二两三四五六七八九十百]|[零〇一二两三四五六七八九十百]{2,})",
             Pattern.CASE_INSENSITIVE);
     private static final String DRAFT = "为给定片段写短视频标题正文。游戏和主播由程序添加，不重复前缀。"
             + "像观众把这段发给朋友一样说一句话。围绕给定coreEvidenceId对应的核心画面或对白兑现句，写出困境下的具体动作、人物互动，或观众预期与结局的反差。"
@@ -76,8 +81,10 @@ public class HighlightHeadlineWriter {
         }
         HighlightClipReview lead = selected.get(0);
         Facts facts = new Facts(context, lead);
+        // 从审片检查点恢复时图片索引的遍历顺序可能改变，按编号生成稳定签名。
         String signature = DigestUtils.sha256Hex(VERSION + model.settingsIdentity() + FileStoreUtil.sha256(lead.getSource())
-                + JSON.toJSONString(facts) + JSON.toJSONString(facts.echoedSpeechIds) + JSON.toJSONString(lead));
+                + JSON.toJSONString(facts) + JSON.toJSONString(facts.echoedSpeechIds)
+                + JSON.toJSONString(lead, SerializerFeature.MapSortField, SerializerFeature.DisableCircularReferenceDetect));
         File directory = new File(work, "headline"), saved = new File(directory, "checkpoint.json");
         saveAudit(new File(directory, "speech-index.json"), facts.speechIndex);
         if (saved.isFile()) {
@@ -123,7 +130,9 @@ public class HighlightHeadlineWriter {
                 List<Draft> candidates = decodeDrafts(reply, facts, rejected);
                 saveAudit(new File(draftDirectory, "validation.json"), reply);
                 if (candidates.isEmpty()) {
-                    feedback = String.join("", rejected) + "换一个角度，写画面中可核实的具体动作或保留的原话。";
+                    feedback = String.join("", rejected) + (rejected.contains(SNAPSHOT_REJECTION)
+                            ? "这一轮不要写任何数字、数量、人数或连杀称号。仅在有本人残血证据的时刻用“残血”概括处境。用一句自然的观众口吻写清具体操作、处境和画面中的结果。"
+                            : "换一个角度，写画面中可核实的具体动作或保留的原话。");
                     continue;
                 }
                 JSONObject check = model.request(imageInputs(CHECK + "待审完整发布标题=" + JSON.toJSONString(candidates)
@@ -389,7 +398,7 @@ public class HighlightHeadlineWriter {
                 reasons.add("没有低血量证据，不写残血或丝血。");
             }
             if (SNAPSHOT_QUANTITY.matcher(body).find() || body.matches(".*(?:刚说完就|靠这招|一打[二三四五]|1[Vv][2-5]).*")) {
-                reasons.add("抽帧不能证明精确耗时、结局血量、因果或对战人数，不写这些信息。");
+                reasons.add(SNAPSHOT_REJECTION);
             }
             Matcher quote = Pattern.compile("[“「\\\"]([^”」\\\"]+)[”」\\\"]").matcher(body);
             while (quote.find()) {
