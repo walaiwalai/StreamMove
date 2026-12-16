@@ -41,31 +41,23 @@ public class TaskClientTest {
         TaskClient client = client("driver");
         CompletableFuture<String> original = new CompletableFuture<>();
         RExecutorFuture<String> task = new RedissonExecutorFuture<>(original, "task-id");
-        CompletableFuture<String> first = client.resultAsync(task, Duration.ofMillis(20));
-        CompletableFuture<String> second = client.resultAsync(task, Duration.ofSeconds(2));
-        try { first.get(2, TimeUnit.SECONDS); fail("timeout expected"); }
-        catch (ExecutionException expected) { assertTrue(expected.getCause() instanceof TimeoutException); }
-        assertFalse(original.isDone());
+        try { client.result(task, Duration.ofMillis(20)); fail("timeout expected"); }
+        catch (TimeoutException expected) { assertFalse(original.isDone()); }
         original.complete("result");
-        assertEquals("result", second.get(2, TimeUnit.SECONDS));
         assertEquals("result", client.result(task));
     }
 
     @Test
-    public void cancellingWaitDoesNotCancelUnderlyingTask() {
-        TaskClient client = client("driver");
+    public void interruptedWaitDoesNotCancelUnderlyingTask() throws Exception {
         CompletableFuture<String> original = new CompletableFuture<>();
-        RExecutorFuture<String> task = new RedissonExecutorFuture<>(original, "task-id");
-        client.resultAsync(task).cancel(false);
-        assertFalse(original.isCancelled());
-    }
-
-    @Test
-    public void synchronousTimeoutIsReportedDirectly() throws Exception {
+        TaskClient client = client("driver");
+        Thread.currentThread().interrupt();
         try {
-            client("driver").result(new RedissonExecutorFuture<>(new CompletableFuture<>(), "id"), Duration.ofMillis(10));
-            fail("timeout expected");
-        } catch (TimeoutException expected) { }
+            client.result(new RedissonExecutorFuture<>(original, "id"), Duration.ofSeconds(1));
+            fail("interrupt expected");
+        } catch (InterruptedException expected) {
+            assertFalse(original.isDone());
+        } finally { Thread.interrupted(); }
     }
 
     @Test
@@ -75,9 +67,9 @@ public class TaskClientTest {
     }
 
     @Test
-    public void invalidWaitDoesNotStartWaiting() {
+    public void invalidWaitDoesNotStartWaiting() throws Exception {
         try {
-            client("driver").resultAsync(new RedissonExecutorFuture<>(new CompletableFuture<>(), "id"), Duration.ZERO);
+            client("driver").result(new RedissonExecutorFuture<>(new CompletableFuture<>(), "id"), Duration.ZERO);
             fail("invalid timeout accepted");
         } catch (IllegalArgumentException expected) { }
     }

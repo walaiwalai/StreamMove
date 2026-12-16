@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 
@@ -73,13 +74,13 @@ public class FileCleanWorker extends ProcessWorker {
             FileUtils.deleteDirectory(directory);
             return;
         }
-        CleanupThreshold threshold = resolveThreshold(SpringUtil.getBean(CommonParamCache.class));
-        long reference = status.getEarliestPostFailureTime(unfinished);
-        if (reference <= 0) {
-            for (String platform : unfinished) { status.failPost(platform, now); }
-            status.writeSelfToFile(path);
-            reference = now;
+        // 未尝试的目标仍需原片，扫描不能代替发布入口记录失败。
+        Map<String, Long> failures = status.getFirstPostFailureTimeMap();
+        if (failures == null || unfinished.stream().map(failures::get).anyMatch(time -> time == null || time <= 0)) {
+            return;
         }
+        long reference = status.getEarliestPostFailureTime(unfinished);
+        CleanupThreshold threshold = resolveThreshold(SpringUtil.getBean(CommonParamCache.class));
         long age = Math.max(0, now - reference);
         if (age >= threshold.deleteFailedMillis) {
             warnBeforeDeletingFailedDirectory(messages, streamer, path, unfinished, threshold.deleteFailedHours);

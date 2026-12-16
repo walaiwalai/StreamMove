@@ -14,7 +14,6 @@ import com.sh.message.service.MsgSendService;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import org.redisson.api.*;
-import org.redisson.api.stream.StreamMessageId;
 import org.springframework.boot.autoconfigure.data.redis.RedisProperties;
 import java.io.*;
 import java.lang.reflect.Field;
@@ -37,22 +36,18 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         second.getCandidates().get(0).getVideo().setKey("candidates/" + second.getJobId() + "/c001.mp4");
         second.setProducerId("other");
         assertTrue(queue.submit(first));
-        Map<StreamMessageId, Map<String, String>> pending = queue.pending();
-        assertEquals(1, pending.size());
         assertTrue(queue.submit(second));
-        Map<StreamMessageId, Map<String, String>> next = queue.pending();
-        assertEquals(2, next.size());
-        assertTrue(next.keySet().containsAll(pending.keySet()));
+        assertEquals(2, queue.requests().size());
         queue.confirmTakeover(second);
         assertEquals(1, queue.transfers("other").size());
         assertEquals(0, queue.transfers("test").size());
-        HighlightReceipt receipt = HighlightReceipt.of(second, HighlightReceipt.Outcome.DELIVERED, "test");
-        StreamMessageId id = queue.pending().keySet().stream().filter(key -> !pending.containsKey(key)).findFirst().get();
-        queue.complete(id, receipt);
-        queue.complete(id, receipt);
+        queue.requests().remove(second.getJobId());
+        HighlightReceipt receipt = HighlightReceipt.pending(second).finish(HighlightReceipt.Outcome.DELIVERED, "test");
+        queue.complete(receipt);
+        queue.complete(receipt);
         assertEquals(1, queue.results("other").size());
         assertEquals(0, queue.results("test").size());
-        assertEquals(pending, queue.pending());
+        assertEquals(Collections.singleton(first.getJobId()), queue.requests().readAllKeySet());
     }
 
     private RedissonClient redis;
@@ -65,6 +60,7 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         settings.setPort(port);
         redis = new ComputeTaskConfiguration().computeRedissonClient(settings);
         queue = queue();
+        queue.heartbeat();
     }
 
     @After public void cleanup() {
@@ -72,28 +68,26 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
     }
 
     @Test public void restartRecoversPendingAndCompletedHistoryDoesNotConsumeCapacity() throws Exception {
+        queue.unavailable();
         assertFalse(queue.isReady());
+        assertTrue(queue.submit(job()));
+        assertTrue(queue.requests().isEmpty());
         queue.heartbeat();
+        assertTrue(queue.requests().isEmpty());
         assertTrue(queue.isReady());
         HighlightJob job = job();
         assertTrue(queue.submit(job));
         assertTrue(queue.submit(job));
-        assertEquals(Collections.singleton(job.getJobId()), queue.activeJobIds());
-        Map<StreamMessageId, Map<String, String>> first = queue.pending();
-        assertEquals(1, first.size());
         HighlightTaskQueue restarted = queue();
-        Map<StreamMessageId, Map<String, String>> resumed = restarted.pending();
-        assertEquals(first.keySet(), resumed.keySet());
+        assertEquals(Collections.singleton(job.getJobId()), restarted.requests().readAllKeySet());
         restarted.confirmTakeover(job);
         restarted.confirmTakeover(job);
         assertEquals(1, queue.transfers("test").size());
-        assertEquals(1, queue.pending().size());
-        String confirmation = queue.transfers("test").range(StreamMessageId.MIN, StreamMessageId.MAX)
-                .values().iterator().next().get("transfer");
+        String confirmation = queue.transfers("test").readAllMap().values().iterator().next();
         assertFalse(confirmation.contains("downloadUrl"));
-        assertFalse(queue.pending().values().iterator().next().get("accepted").contains("downloadUrl"));
-        restarted.complete(queue.pending().keySet().iterator().next(), HighlightReceipt.of(job, HighlightReceipt.Outcome.NO_HIGHLIGHT, "test"));
-        assertTrue(queue.pending().isEmpty());
+        restarted.requests().remove(job.getJobId());
+        assertTrue(queue.requests().isEmpty());
+        restarted.complete(HighlightReceipt.pending(job).finish(HighlightReceipt.Outcome.NO_HIGHLIGHT, "test"));
         assertEquals(1, queue.transfers("test").size());
         job = job();
         assertTrue(queue.submit(job));
@@ -127,11 +121,22 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
             if (!release.await(10, TimeUnit.SECONDS)) { throw new IOException("test gate timed out"); }
             return Collections.emptyList();
         }).when(reviewer).review(any(), any(), any(), any());
-        HighlightTaskHandler handler = handler(fixture, reviewer);
+        TaskLocalFiles files = new TaskLocalFiles();
+        set(files, "root", temp.newFolder("tasks").toPath());
+        HighlightTaskLifecycle lifecycle = new HighlightTaskLifecycle();
+        set(lifecycle, "handler", handler(fixture, reviewer, files));
+        set(lifecycle, "queue", queue);
+        set(lifecycle, "localFiles", files);
         assertTrue(queue.submit(job));
-        assertNull(handler.prepare(job));
+        Method receive = HighlightTaskLifecycle.class.getDeclaredMethod("receive");
+        receive.setAccessible(true);
+        receive.invoke(lifecycle);
+        assertTrue(queue.requests().isEmpty());
+        assertEquals(1, files.pending().size());
+        Method process = HighlightTaskLifecycle.class.getDeclaredMethod("process", boolean.class);
+        process.setAccessible(true);
         ExecutorService executor = Executors.newSingleThreadExecutor();
-        Future<HighlightReceipt> fine = executor.submit(() -> handler.handle(job));
+        Future<?> fine = executor.submit(() -> process.invoke(lifecycle, false));
         try {
             if (!entered.await(5, TimeUnit.SECONDS)) {
                 fine.get(1, TimeUnit.SECONDS); fail("review was not reached");
@@ -149,12 +154,14 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
             verify(store, times(2)).delete(any());
             assertEquals(0, queue.transfers("test").size());
             assertFalse(fine.isDone());
-            assertEquals(1, queue.pending().size());
+            assertTrue(queue.requests().isEmpty());
             release.countDown();
-            queue.complete(queue.pending().keySet().iterator().next(), fine.get(5, TimeUnit.SECONDS));
-            assertTrue(queue.pending().isEmpty());
+            fine.get(5, TimeUnit.SECONDS);
+            receive.invoke(lifecycle);
+            assertTrue(files.pending().isEmpty());
+            assertTrue(queue.requests().isEmpty());
             assertEquals(1, queue.results("test").size());
-        } finally { release.countDown(); executor.shutdownNow(); }
+        } finally { release.countDown(); executor.shutdownNow(); lifecycle.close(); }
     }
 
     @Test public void expiredLinkRequestsOnlyFreshAuthorizationAndDoesNotExpireTheJob() throws Exception {
@@ -180,7 +187,7 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         poll.invoke(driver);
         queue.renewDownloads(job);
         assertEquals("https://download.example.test/renewed", job.getCandidates().get(0).getVideo().getDownloadUrl());
-        assertEquals(1, queue.pending().size());
+        assertEquals(1, queue.requests().size());
         verify(store, never()).delete(any());
         verify(store, never()).upload(anyString(), any());
     }
@@ -193,7 +200,7 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         catch (IllegalArgumentException expected) { }
     }
 
-    private HighlightTaskHandler handler(File fixture, LocalHighlightReviewer reviewer)
+    private HighlightTaskHandler handler(File fixture, LocalHighlightReviewer reviewer, TaskLocalFiles files)
             throws Exception {
         HighlightTaskHandler handler = new HighlightTaskHandler();
         CandidateDownloader downloader = mock(CandidateDownloader.class);
@@ -202,8 +209,6 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
             Files.copy(fixture.toPath(), target); return true;
         }).when(downloader).download(any(), any());
         set(handler, "downloader", downloader); set(handler, "queue", queue); set(handler, "reviewer", reviewer);
-        TaskLocalFiles files = new TaskLocalFiles();
-        set(files, "root", temp.newFolder("tasks").toPath());
         set(handler, "localFiles", files);
         return handler;
     }
@@ -245,6 +250,7 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
             value.assets().get(0).setKey("candidates/" + value.getJobId() + "/c001.mp4");
             assertTrue(queue.submit(value));
             queue.confirmTakeover(value);
+            queue.requests().remove(value.getJobId());
         }
         HighlightJob waiting = job();
         try { queue.renewDownloads(waiting); fail("Expected pending renewal"); }
@@ -262,17 +268,20 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         assertEquals(10, queue.transfers("test").size());
     }
 
-    @Test public void missingAcceptedDirectoryNeverRestoresDownloadAuthorization() throws Exception {
+    @Test public void fullResultChannelCannotPreventNewIntakeOrLoseExistingResults() throws Exception {
         HighlightJob value = job();
-        assertTrue(queue.submit(value));
-        queue.confirmTakeover(value);
-        Map<String, String> entry = queue.pending().values().iterator().next();
-        assertFalse(entry.containsKey("job"));
-        assertFalse(entry.get("accepted").contains("downloadUrl"));
-        HighlightJob local = JSON.parseObject(entry.get("accepted"), HighlightJob.class);
-        LocalHighlightReviewer reviewer = mock(LocalHighlightReviewer.class);
-        HighlightTaskHandler handler = handler(temp.newFile(), reviewer);
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(local).getOutcome());
-        verifyZeroInteractions(reviewer);
+        for (int i = 0; i < 32; i++) {
+            value.setJobId(String.format("%064x", i));
+            queue.complete(HighlightReceipt.pending(value).finish(HighlightReceipt.Outcome.DELIVERED, "test"));
+        }
+        assertTrue(queue.submit(job()));
+        try {
+            queue.complete(HighlightReceipt.pending(job()).finish(HighlightReceipt.Outcome.NO_HIGHLIGHT, "test"));
+            fail("Full result channel accepted");
+        } catch (StreamerRecordException expected) {
+            assertEquals(ErrorEnum.PROCESS_LATER, expected.getErrorEnum());
+        }
+        assertEquals(32, queue.results("test").size());
+        assertEquals(1, queue.requests().size());
     }
 }

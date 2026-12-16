@@ -43,6 +43,26 @@ public class FileCleanWorkerTest {
     }
 
     @Test
+    public void cleaningNeverStartsTheFailureClockOrExpiresAnUnattemptedPlatform() throws Exception {
+        File directory = temporaryFolder.newFolder("test", "waiting");
+        File raw = new File(directory, "P01.mp4");
+        Files.write(raw.toPath(), new byte[]{1});
+        FileStatusModel status = new FileStatusModel();
+        status.writeSelfToFile(directory.toString());
+        clean(directory, 24);
+        assertTrue(FileStatusModel.loadFromFile(directory.toString()).getFirstPostFailureTimeMap().isEmpty());
+
+        status.failPost("DOU_YIN_WEB", 1L);
+        status.writeSelfToFile(directory.toString());
+        clean(directory, 48);
+        assertTrue(raw.isFile());
+        status.failPost("BILI_WEB", 0L);
+        status.writeSelfToFile(directory.toString());
+        clean(directory, 48);
+        assertTrue(raw.isFile());
+    }
+
+    @Test
     public void rawRecordingSurvivesUntilOnlyShortVideoPublicationIsPending() throws Exception {
         File directory = temporaryFolder.newFolder("test", "retry");
         FileStatusModel status = new FileStatusModel();

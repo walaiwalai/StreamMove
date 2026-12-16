@@ -52,6 +52,23 @@ public class LocalHighlightReviewerTest {
         verify(llm, times(1)).chat(anyList());
     }
 
+    @Test public void changedSamplingInputsInvalidateTheWholeReview() throws Exception {
+        when(rules.interpret(anyList())).thenReturn(new HighlightEvidence(Collections.emptyList(), Collections.emptyList()));
+        when(llm.chat(anyList())).thenReturn(response("{\"keep\":false,\"score\":2,\"outcome\":\"not_highlight\","
+                + "\"actor\":\"unknown\",\"kind\":\"ORDINARY\",\"reason\":\"no concrete operation\"}"));
+        InputMapping input = mapping("cues.mp4");
+        reviewer.review(input, work, rules, context());
+        input.setEventSeconds(Collections.singletonList(77.0));
+        reviewer.review(input, work, rules, context());
+        input.setReactionSeconds(Collections.singletonList(55.0));
+        reviewer.review(input, work, rules, context());
+        assertEquals(12, read("review/cues/action-001/request.json").getJSONObject("inputIndex").size());
+        input.setDuration(99);
+        reviewer.review(input, work, rules, context());
+        reviewer.review(input, work, rules, context());
+        verify(llm, times(4)).chat(anyList());
+    }
+
     @Test public void candidateWithoutOcrResultStillReceivesAVisualReview() throws Exception {
         when(rules.interpret(anyList())).thenReturn(new HighlightEvidence(Collections.emptyList(), Collections.emptyList()));
         when(llm.chat(anyList())).thenReturn(response("{\"keep\":false,\"score\":2,\"outcome\":\"not_highlight\",\"actor\":\"unknown\",\"kind\":\"ORDINARY\",\"reason\":\"no concrete operation\"}"));
@@ -347,7 +364,7 @@ public class LocalHighlightReviewerTest {
     private HighlightReviewPolicy policy() { HighlightReviewPolicy p = HighlightReviewPolicy.forGame(HighlightGame.LOL); p.setMinClipSeconds(1); return p; }
     private InputMapping mapping(String name) throws Exception {
         File video = temp.newFile(name); InputMapping m = new InputMapping(); m.setFile(video.getCanonicalPath());
-        m.setBytes(video.length()); m.setModified(video.lastModified()); m.setSourceEnd(100); return m;
+        m.setBytes(video.length()); m.setModified(video.lastModified()); m.setDuration(100); return m;
     }
     private JSONObject read(String path) throws Exception { return JSON.parseObject(new String(Files.readAllBytes(new File(work,path).toPath()), "UTF-8")); }
     private JSONObject response(String text) { JSONObject j = new JSONObject(); j.put("finishReason", "STOP"); j.put("finalResponse", text); return j; }

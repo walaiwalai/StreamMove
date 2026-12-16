@@ -17,6 +17,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MediaCmdStreamsTest {
+    @Test(timeout = 5000)
+    public void cleanupDoesNotWaitForAProcessThatFailedToStart() {
+        MediaCmd command = new MediaCmd(Arrays.asList("/nonexistent-streammove-command"),
+                new ByteArrayOutputStream(), new ByteArrayOutputStream());
+        try {
+            command.execute(2);
+            fail("Missing executable accepted");
+        } catch (StreamerRecordException expected) {
+            assertEquals(ErrorEnum.CMD_EXECUTE_ERROR, expected.getErrorEnum());
+            assertFalse(command.isTimeout());
+        } finally {
+            command.killProcess();
+        }
+    }
+
     @Test
     public void rawOutputPreservesNonUtf8AndZeroBytes() {
         ByteArrayOutputStream output = new ByteArrayOutputStream();

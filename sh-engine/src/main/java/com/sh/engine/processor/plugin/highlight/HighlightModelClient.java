@@ -60,16 +60,23 @@ public class HighlightModelClient {
             File image = new File(sample.getImage());
             byte[] jpeg = Files.readAllBytes(image.toPath());
             String id = namespace + String.format(Locale.ROOT, "frame-%05d", number + 1);
-            index.put(id, new ImageEvidence(sample.getPts(), image.getCanonicalPath(), imageDigest(jpeg)));
             blocks.add(TextContent.from("图片编号=" + id + ",真实PTS=" + sample.getPts()));
-            String previous = sent.putIfAbsent(imageDigest(jpeg), id);
-            if (previous == null) {
-                blocks.add(ImageContent.from(Base64.getEncoder().encodeToString(jpeg), "image/jpeg"));
-            } else {
-                blocks.add(TextContent.from("画面与" + previous + "完全相同"));
-            }
+            String digest = appendImage(blocks, sent, id, jpeg);
+            index.put(id, new ImageEvidence(sample.getPts(), image.getCanonicalPath(), digest));
         }
         return index;
+    }
+
+    /** 同一请求中保留所有时刻和编号，只传一次完全相同的图片。 */
+    private static String appendImage(List<Content> blocks, Map<String, String> sent, String id, byte[] jpeg) {
+        String digest = imageDigest(jpeg);
+        String previous = sent.putIfAbsent(digest, id);
+        if (previous == null) {
+            blocks.add(ImageContent.from(Base64.getEncoder().encodeToString(jpeg), "image/jpeg"));
+        } else {
+            blocks.add(TextContent.from("画面与" + previous + "完全相同"));
+        }
+        return digest;
     }
 
     /** 初审、精剪和恢复使用同一种图片摘要格式。 */
@@ -81,11 +88,12 @@ public class HighlightModelClient {
     static List<Content> imageInputs(String prompt, Map<String, ImageEvidence> images) throws IOException {
         List<Content> blocks = new ArrayList<>();
         blocks.add(TextContent.from(prompt));
+        Map<String, String> sent = new HashMap<>();
         for (Map.Entry<String, ImageEvidence> entry : images.entrySet()) {
             ImageEvidence image = entry.getValue();
             blocks.add(TextContent.from("图片编号=" + entry.getKey() + ",PTS=" + image.getPts()));
             byte[] jpeg = Files.readAllBytes(new File(image.getImage()).toPath());
-            blocks.add(ImageContent.from(Base64.getEncoder().encodeToString(jpeg), "image/jpeg"));
+            appendImage(blocks, sent, entry.getKey(), jpeg);
         }
         return blocks;
     }

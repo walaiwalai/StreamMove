@@ -116,6 +116,16 @@ public final class HighlightClipReview {
         return true;
     }
 
+    /** 只在已通过审核的候选间比较，避免排序时反复复制可变的模型响应。 */
+    public static final Comparator<HighlightClipReview> PRIORITY = Comparator
+            .comparing((HighlightClipReview row) -> row.getFocus() == null)
+            .thenComparingDouble(row -> -row.decision.score)
+            .thenComparingInt(row -> -row.decision.change)
+            .thenComparingInt(row -> -row.decision.coherence)
+            .thenComparingDouble(HighlightClipReview::getOutputDuration)
+            .thenComparingDouble(row -> row.getStart() + (row.evidence.getTimelineOrigin() == null
+                    ? 0 : row.evidence.getTimelineOrigin().getOffset()));
+
     /** 模型响应只是外部 DTO，调用方不能借其 setter 改写已验证结果。 */
     public Decision getDecision() { return copy(decision); }
 

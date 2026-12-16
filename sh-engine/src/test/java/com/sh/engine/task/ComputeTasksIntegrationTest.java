@@ -216,9 +216,8 @@ public class ComputeTasksIntegrationTest extends LocalRedisTest {
         try { client.result(task, Duration.ofMillis(20)); fail("timeout expected"); }
         catch (TimeoutException expected) { }
         assertFalse(task.isDone());
-        CompletableFuture<String> next = client.resultAsync(task, Duration.ofSeconds(5));
         driverRedis.getCountDownLatch(release).countDown();
-        assertTrue(next.get(5, TimeUnit.SECONDS).startsWith("compute-asr-"));
+        assertTrue(client.result(task, Duration.ofSeconds(5)).startsWith("compute-asr-"));
     }
 
     @Test

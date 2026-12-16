@@ -38,48 +38,62 @@ public class HighlightTaskHandler {
     @Resource private HighlightAdvertisementMaskDetector maskDetector;
     @Resource private VideoMergeService videoMergeService;
 
-    /** 只精剪已接管的本地输入；缺失终结，依赖故障保留 pending，不下载或重发接管确认。 */
-    public HighlightReceipt handle(HighlightJob job) throws Exception {
-        job.validate();
-        Path directory = localFiles.directory(job);
+    /** 只读取已接管的本地输入，素材目录丢失时仍可凭独立回执报告结果。 */
+    public HighlightReceipt handle(HighlightReceipt task) throws Exception {
+        task.validate(task.getJobId());
+        Path directory = localFiles.directory(task.getJobId(), task.getRecordedAt());
         Path descriptor = directory.resolve(TaskLocalFiles.INPUT);
-        if (!Files.isRegularFile(descriptor)) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
+        if (Files.notExists(descriptor)) {
+            return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
         }
         File output = directory.resolve(RecordConstant.HL_VIDEO).toFile();
         boolean expired = localFiles.expired(directory);
-        if (!output.isFile() && expired) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
+        if (expired && !output.isFile()) {
+            return task.finish(HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
         }
+        HighlightJob job;
         FileStatusModel status;
         try {
-            validateDescriptor(job, descriptor);
-            if (!Files.isRegularFile(directory.resolve("fileStatus.json"))) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Accepted publication progress was lost");
+            job = JSON.parseObject(Files.readAllBytes(descriptor), HighlightJob.class);
+            if (job == null) { throw new IOException("Empty highlight descriptor"); }
+            job.validate();
+            if (!task.getJobId().equals(job.getJobId()) || !task.getProducerId().equals(job.getProducerId())
+                    || !task.getRecordedAt().equals(job.getRecordedAt())) {
+                return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Local descriptor identity mismatch");
+            }
+            if (Files.notExists(directory.resolve("fileStatus.json"))) {
+                return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted publication progress was lost");
             }
             status = status(directory);
-        } catch (IOException | JSONException error) {
+        } catch (IOException | JSONException | IllegalArgumentException error) {
             if (!expired) { throw error; }
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Accepted local progress is unreadable");
+            return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted local progress is unreadable");
         }
         long failedAt = status.getEarliestPostFailureTime(job.getPublication().getPlatforms());
         if (expired && failedAt <= 0) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
+            return task.finish(HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
         }
         if (failedAt > 0 && System.currentTimeMillis() - failedAt >= TimeUnit.HOURS.toMillis(job.getPublication().getFailedUploadHours())) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.EXPIRED, "Publication retention expired");
+            return task.finish(HighlightReceipt.Outcome.EXPIRED, "Publication retention expired");
         }
+        return resume(task, job, directory, status);
+    }
+
+    /** 按已有插件和平台完成记录恢复，已生成成片时只重试未成功的发布。 */
+    private HighlightReceipt resume(HighlightReceipt task, HighlightJob job, Path directory,
+                                    FileStatusModel status) throws Exception {
+        File output = directory.resolve(RecordConstant.HL_VIDEO).toFile();
         String plugin = job.getGame().getPlugin();
         if (status.isFinishedPlugin(plugin) && status.getMetaMap().containsKey(RecordConstant.HL_VIDEO)
                 && (!output.isFile() || output.length() == 0)) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Completed output was lost; no automatic rebuild");
+            return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Completed output was lost; no automatic rebuild");
         }
         if (!status.isFinishedPlugin(plugin)) {
             if (!validInputs(job, directory)) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Accepted local input was lost");
+                return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted local input was lost");
             }
             if (edit(job, directory) == HighlightReceipt.Outcome.HEADLINE_REJECTED) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.HEADLINE_REJECTED, "Headline rejected after review");
+                return task.finish(HighlightReceipt.Outcome.HEADLINE_REJECTED, "Headline rejected after review");
             }
             status = status(directory);
             if (Files.isRegularFile(directory.resolve(RecordConstant.HL_VIDEO))) {
@@ -89,48 +103,50 @@ public class HighlightTaskHandler {
             status.writeSelfToFile(directory.toString());
         }
         if (!output.isFile()) {
-            return HighlightReceipt.of(job, HighlightReceipt.Outcome.NO_HIGHLIGHT, "No candidate passed evidence review");
+            return task.finish(HighlightReceipt.Outcome.NO_HIGHLIGHT, "No candidate passed evidence review");
         }
         try { localFiles.compact(directory); }
         catch (IOException error) { log.warn("Completed highlight work cleanup deferred, jobId: {}", job.getJobId(), error); }
         boolean publishing = !job.getPublication().getPlatforms().isEmpty();
         if (publishing) { publish(job, directory, output); }
-        return HighlightReceipt.of(job, publishing ? HighlightReceipt.Outcome.PUBLISHED : HighlightReceipt.Outcome.DELIVERED,
+        return task.finish(publishing ? HighlightReceipt.Outcome.PUBLISHED : HighlightReceipt.Outcome.DELIVERED,
                 publishing ? "Publication completed" : "Local deliverable retained without publication targets");
     }
 
     /** 接管入口只下载、可靠落盘及发送接管确认；不等待审片、编码或发布。 */
     public HighlightReceipt prepare(HighlightJob job) throws Exception {
         job.validate();
-        Path directory = localFiles.directory(job);
+        HighlightReceipt receipt = HighlightReceipt.pending(job);
+        Path directory = localFiles.directory(job.getJobId(), job.getRecordedAt());
         Path descriptor = directory.resolve(TaskLocalFiles.INPUT);
         Path pending = directory.resolve(TaskLocalFiles.PENDING_INPUT);
         if (Files.isRegularFile(descriptor) || Files.isRegularFile(pending)) {
             validateDescriptor(job, Files.isRegularFile(descriptor) ? descriptor : pending);
             if (!Files.isRegularFile(directory.resolve(RecordConstant.HL_VIDEO)) && !validInputs(job, directory)) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Pending local input was lost");
+                return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Pending local input was lost");
             }
         } else {
-            if (Files.exists(directory.resolve("fileStatus.json"))) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
+            if (Files.exists(directory.resolve("fileStatus.json")) || Files.exists(localFiles.intake(job.getJobId()))) {
+                return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
             }
             for (HighlightJob.Asset asset : job.assets()) { asset.validateDownload(); }
             if (!downloadInputs(job, directory)) {
-                return HighlightReceipt.of(job, HighlightReceipt.Outcome.INPUT_LOST, "Candidate input is unavailable");
+                return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Candidate input is unavailable");
             }
         }
-        // 确认与切换待办由 Redis 原子完成，描述只需一次可靠落盘。兼容旧版未确认目录。
+        // 确认前先可靠保存去签名描述和进度，重试沿用同一份素材。
         job.clearDownloadAuthorization();
         if (!Files.isRegularFile(descriptor)) { FileStoreUtil.saveAtomically(descriptor.toFile(), job); }
         File progress = directory.resolve("fileStatus.json").toFile();
         if (!progress.exists()) { FileStoreUtil.saveAtomically(progress, new FileStatusModel()); }
+        FileStoreUtil.saveAtomically(localFiles.intake(job.getJobId()).toFile(), receipt);
         queue.confirmTakeover(job);
-        return null;
+        return receipt;
     }
 
     /** 重复消息只允许引用同一个不可变输入，不能借 jobId 替换其他任务文件。 */
     private void validateDescriptor(HighlightJob job, Path descriptor) throws IOException {
-        HighlightJob saved = JSON.parseObject(new String(Files.readAllBytes(descriptor), StandardCharsets.UTF_8), HighlightJob.class);
+        HighlightJob saved = JSON.parseObject(Files.readAllBytes(descriptor), HighlightJob.class);
         if (!job.equals(saved)) {
             throw new IOException("Job identity conflicts with durable local descriptor");
         }

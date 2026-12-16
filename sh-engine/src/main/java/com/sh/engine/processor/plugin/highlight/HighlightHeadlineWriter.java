@@ -74,15 +74,10 @@ public class HighlightHeadlineWriter {
         if (selected == null || selected.isEmpty() || selected.stream().anyMatch(clip -> clip == null || !clip.isAccepted())) {
             throw new IllegalArgumentException("Headline requires accepted evidence");
         }
-        Facts facts = new Facts(context, selected.get(0));
-        if (selected.get(0).isDialogueDriven()) {
-            facts.images = Collections.emptyMap();
-        } else {
-            facts.images = sceneImages(selected.get(0), new File(work, "headline/scene"));
-            facts.screenTexts = screenTexts(facts.images);
-        }
-        String signature = DigestUtils.sha256Hex(VERSION + model.settingsIdentity()
-                + JSON.toJSONString(facts) + JSON.toJSONString(facts.images) + JSON.toJSONString(facts.echoedSpeechIds));
+        HighlightClipReview lead = selected.get(0);
+        Facts facts = new Facts(context, lead);
+        String signature = DigestUtils.sha256Hex(VERSION + model.settingsIdentity() + FileStoreUtil.sha256(lead.getSource())
+                + JSON.toJSONString(facts) + JSON.toJSONString(facts.echoedSpeechIds) + JSON.toJSONString(lead));
         File directory = new File(work, "headline"), saved = new File(directory, "checkpoint.json");
         saveAudit(new File(directory, "speech-index.json"), facts.speechIndex);
         if (saved.isFile()) {
@@ -96,6 +91,12 @@ public class HighlightHeadlineWriter {
                 saveAudit(new File(directory, "final.json"), previous);
                 return previous;
             }
+        }
+        if (lead.isDialogueDriven()) {
+            facts.images = Collections.emptyMap();
+        } else {
+            facts.images = sceneImages(lead, new File(directory, "scene"));
+            facts.screenTexts = screenTexts(facts.images);
         }
         Headline result = model.isEnabled() ? refine(facts, directory, signature)
                 : new Headline(null, Origin.MODEL_UNAVAILABLE, facts.focusId, signature);
@@ -291,7 +292,7 @@ public class HighlightHeadlineWriter {
                 if (result.size() >= MAX_SCENE_IMAGES) { break; }
                 if (frame.getPts() < from || frame.getPts() >= to) { throw new IOException("Headline frame outside output"); }
                 String id = String.format(Locale.ROOT, "scene-%03d", result.size() + 1);
-                result.put(id, new ImageEvidence(frame.getPts(), frame.getImage().toString(), FileStoreUtil.sha256(frame.getImage())));
+                result.put(id, new ImageEvidence(frame.getPts(), frame.getImage().toString(), imageDigest(Files.readAllBytes(frame.getImage().toPath()))));
             }
         }
         List<Map.Entry<String, ImageEvidence>> ordered = new ArrayList<>(result.entrySet());
@@ -305,16 +306,17 @@ public class HighlightHeadlineWriter {
     private Map<String, List<String>> screenTexts(Map<String, ImageEvidence> images) throws IOException {
         List<byte[]> contents = new ArrayList<>();
         List<String> names = new ArrayList<>();
+        Map<String, Integer> positions = new HashMap<>();
         for (Map.Entry<String, ImageEvidence> entry : images.entrySet()) {
+            if (positions.putIfAbsent(entry.getValue().getSha256(), contents.size()) != null) { continue; }
             contents.add(Files.readAllBytes(new File(entry.getValue().getImage()).toPath()));
             names.add(entry.getKey() + ".jpg");
         }
         List<List<OcrTextDetection>> recognized = ocr.recognizeBatch(contents, names);
-        if (recognized == null || recognized.size() != images.size()) { throw new IOException("Incomplete headline OCR batch"); }
+        if (recognized == null || recognized.size() != contents.size()) { throw new IOException("Incomplete headline OCR batch"); }
         Map<String, List<String>> result = new LinkedHashMap<>();
-        int index = 0;
         for (String id : images.keySet()) {
-            List<OcrTextDetection> rows = recognized.get(index++);
+            List<OcrTextDetection> rows = recognized.get(positions.get(images.get(id).getSha256()));
             if (rows == null) { throw new IOException("Missing headline OCR result"); }
             List<String> texts = new ArrayList<>();
             for (OcrTextDetection row : rows) {
@@ -403,7 +405,8 @@ public class HighlightHeadlineWriter {
             focusId = clip.getClipId();
             keyword = clip.headlineKeyword();
             boolean dialogue = clip.isDialogueDriven();
-            String core = clip.getDecision().getCoreEvidenceId();
+            Decision decision = clip.getDecision();
+            String core = decision.getCoreEvidenceId();
             focus = clip.getFocus();
             if (focus != null && clip.getOutputIntervals().stream().noneMatch(segment ->
                     segment.getSecondFromVideoStart() <= focus.getFrom() && segment.getSecondToVideoEnd() >= focus.getTo())) {
@@ -415,7 +418,7 @@ public class HighlightHeadlineWriter {
             ending = dialogue ? "unknown" : output.lifeStateAt(clip.getEnd());
             events = dialogue ? Collections.emptyList() : output.getEvents();
             boolean own = events.stream().anyMatch(HighlightEvidence.Event::isEligibleSelf) || !output.getLifeObservations().isEmpty();
-            verifiedActionCreator = "self".equals(clip.getDecision().getActor()) && own ? context.getCreator() : null;
+            verifiedActionCreator = "self".equals(decision.getActor()) && own ? context.getCreator() : null;
             List<HighlightEvidence.LifeObservation> life = new ArrayList<>();
             for (HighlightEvidence.LifeObservation observation : output.getLifeObservations()) {
                 if (observation.getPts() >= clip.getStart() && observation.getPts() <= clip.getEnd()) { life.add(observation); }
@@ -425,12 +428,12 @@ public class HighlightHeadlineWriter {
             List<HighlightEvidence.SpeechEvidence> lines = new ArrayList<>();
             Set<String> echoed = new HashSet<>();
             for (HighlightEvidence.SpeechEvidence line : output.echoedSpeech()) { echoed.add(line.getId()); }
-            List<String> citedSpeech = clip.getDecision().getAction().getSpeechEvidenceIds();
+            List<String> citedSpeech = decision.getAction().getSpeechEvidenceIds();
             for (HighlightEvidence.SpeechEvidence line : output.getSpeechEvidence()) {
                 // 原声驱动的笑点只交付审片引用的句子，不能让事后评论替换铺垫。
                 if (citedSpeech != null && !citedSpeech.isEmpty() && !citedSpeech.contains(line.getId())) { continue; }
                 String id = String.format(Locale.ROOT, "speech-%03d", lines.size() + 1);
-                if (dialogue && line.getId().equals(clip.getDecision().getAction().getComicBasis().getPayoffId())) { core = id; }
+                if (dialogue && line.getId().equals(decision.getAction().getComicBasis().getPayoffId())) { core = id; }
                 index.put(id, line);
                 if (echoed.contains(line.getId())) { echoedSpeechIds.add(id); }
                 lines.add(new HighlightEvidence.SpeechEvidence(id, line.getStart(), line.getEnd(), line.getText()));

@@ -470,9 +470,8 @@ public final class HighlightEvidence {
         private String file;
         private long bytes;
         private long modified;
-        private double sourceStart;
-        private double sourceEnd;
-        private double requestedStart;
+        private String sha256;
+        private double duration;
         private List<Double> eventSeconds = new ArrayList<>();
         private List<Double> reactionSeconds = new ArrayList<>();
         private List<ChatLine> chat = Collections.emptyList();

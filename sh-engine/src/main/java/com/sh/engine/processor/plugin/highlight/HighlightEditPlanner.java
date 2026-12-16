@@ -2,6 +2,7 @@ package com.sh.engine.processor.plugin.highlight;
 
 import com.alibaba.fastjson.*;
 import com.alibaba.fastjson.serializer.SerializerFeature;
+import com.sh.config.utils.FileStoreUtil;
 import com.sh.engine.model.highlight.VideoInterval;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.model.highlight.core.HighlightClipReview.ImageEvidence;
@@ -43,7 +44,7 @@ public class HighlightEditPlanner {
             return HighlightEditPlan.complete(clip, Collections.singletonList(new VideoInterval(clip.getSource(), from, to)));
         }
         File directory = new File(work, "edit-plan/" + clip.getClipId());
-        String identity = checkpoint.identity(clip.getSource(), context, VERSION + JSON.toJSONString(clip,
+        String identity = checkpoint.identity(FileStoreUtil.sha256(clip.getSource()), context, VERSION + JSON.toJSONString(clip,
                 SerializerFeature.MapSortField, SerializerFeature.DisableCircularReferenceDetect), model.settingsIdentity());
         Optional<List<HighlightClipReview>> previous = checkpoint.load(clip.getSource(), directory, identity);
         if (previous.isPresent()) {

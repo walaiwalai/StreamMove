@@ -3,7 +3,6 @@ package com.sh.engine.task;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.utils.EnvUtil;
-import com.sh.config.utils.ExecutorPoolUtil;
 import org.redisson.api.RExecutorFuture;
 import org.redisson.api.RPermitExpirableSemaphore;
 import org.redisson.api.RScheduledExecutorService;
@@ -100,45 +99,15 @@ public class TaskClient {
         }
     }
 
-    public <R> CompletableFuture<R> resultAsync(RExecutorFuture<R> task, Duration waitTimeout) {
+    /** 超时或中断只结束当前等待，远端任务完成时仍由原回调释放容量。 */
+    public <R> R result(RExecutorFuture<R> task, Duration waitTimeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
         Objects.requireNonNull(task, "task");
         long millis = Objects.requireNonNull(waitTimeout, "waitTimeout").toMillis();
         if (millis <= 0 || millis >= TimeUnit.HOURS.toMillis(1)) {
             throw new IllegalArgumentException("Wait timeout must be positive and below one hour");
         }
-        CompletableFuture<R> waiting = new CompletableFuture<>();
-        ScheduledFuture<?> timer = ExecutorPoolUtil.getFlushPool().schedule(
-                () -> waiting.completeExceptionally(new TimeoutException("Compute task wait timed out")),
-                millis, TimeUnit.MILLISECONDS);
-        waiting.whenComplete((value, error) -> timer.cancel(false));
-        task.whenComplete((value, error) -> {
-            if (error == null) {
-                waiting.complete(value);
-            } else {
-                waiting.completeExceptionally(error);
-            }
-        });
-        return waiting;
-    }
-
-    public <R> CompletableFuture<R> resultAsync(RExecutorFuture<R> task) {
-        return resultAsync(task, Duration.ofSeconds(WAIT_TIMEOUT_SECONDS));
-    }
-
-    public <R> R result(RExecutorFuture<R> task, Duration waitTimeout)
-            throws InterruptedException, ExecutionException, TimeoutException {
-        CompletableFuture<R> waiting = resultAsync(task, waitTimeout);
-        try {
-            return waiting.get();
-        } catch (InterruptedException error) {
-            waiting.cancel(false);
-            throw error;
-        } catch (ExecutionException error) {
-            if (error.getCause() instanceof TimeoutException) {
-                throw (TimeoutException) error.getCause();
-            }
-            throw error;
-        }
+        return task.get(millis, TimeUnit.MILLISECONDS);
     }
 
     public <R> R result(RExecutorFuture<R> task)

@@ -101,7 +101,8 @@ public class LocalHighlightReviewer {
         mapping.setModified(video.lastModified());
         mapping.setChat(chat.stream().filter(line -> candidate.getCandidateId().equals(line.getCandidateId()))
                 .collect(Collectors.toList()));
-        mapping.setSourceEnd(candidate.getDuration());
+        mapping.setDuration(candidate.getDuration());
+        mapping.setSha256(candidate.getVideo().getSha256());
         if (candidate.getTimelineStart() != null) {
             mapping.setTimelineOrigin(new TimelineOrigin(jobId, candidate.getTimelineStart()));
         }
@@ -113,14 +114,13 @@ public class LocalHighlightReviewer {
         File video = new File(mapping.getFile());
         validateMapping(mapping, video);
         File directory = new File(work, "review/" + video.getName().replace(".mp4", ""));
-        String identity = checkpoint.identity(video, context, PROMPT_VERSION + rules.instructions()
-                + JSON.toJSONString(mapping.getTimelineOrigin()) + JSON.toJSONString(mapping.getChat()), model.settingsIdentity());
-        String rootIdentity = identity + DialogueReviewProtocol.VERSION;
+        // 接管后的输入已逐文件核验。事件、弹幕反应和时长均影响抽帧，必须一起参与恢复判断。
+        String rootIdentity = checkpoint.identity(JSON.toJSONString(mapping), context,
+                PROMPT_VERSION + rules.instructions() + DialogueReviewProtocol.VERSION, model.settingsIdentity());
         Optional<List<HighlightClipReview>> cached = checkpoint.load(video, directory, rootIdentity);
         if (cached.isPresent()) { return cached.get(); }
         List<HighlightClipReview> reviews = reviewCandidate(mapping, directory, new ReviewSession(video, rules, context, rootIdentity));
         checkpoint.save(directory, rootIdentity, reviews);
-        saveAudit(new File(directory, "reviews.json"), reviews);
         return reviews;
     }
 
@@ -129,13 +129,7 @@ public class LocalHighlightReviewer {
                                             HighlightContentContext context) throws IOException {
         List<HighlightClipReview> ranked = reviewed.stream().filter(HighlightClipReview::isAccepted)
                 .filter(row -> row.getDecision().getScore() >= policy.getMinScore())
-                .sorted(Comparator.comparing((HighlightClipReview row) -> row.getFocus() == null)
-                        .thenComparingDouble(row -> -row.getDecision().getScore())
-                        .thenComparingInt(row -> -row.getDecision().getChange())
-                        .thenComparingInt(row -> -row.getDecision().getCoherence())
-                        .thenComparingDouble(HighlightClipReview::getOutputDuration)
-                        .thenComparingDouble(row -> row.getStart() + (row.getEvidence().getTimelineOrigin() == null
-                                ? 0 : row.getEvidence().getTimelineOrigin().getOffset())))
+                .sorted(HighlightClipReview.PRIORITY)
                 .collect(Collectors.toList());
         List<HighlightClipReview> selected = new ArrayList<>();
         double used = 0;
@@ -147,7 +141,6 @@ public class LocalHighlightReviewer {
             selected.add(clip);
             used += clip.getOutputDuration();
         }
-        saveAudit(new File(work, "selected-reviews.json"), selected);
         return selected;
     }
 
@@ -155,7 +148,7 @@ public class LocalHighlightReviewer {
             InputMapping mapping, File directory, ReviewSession session)
             throws Exception {
         File video = new File(mapping.getFile());
-        double duration = mapping.getSourceEnd() - mapping.getRequestedStart();
+        double duration = mapping.getDuration();
         List<Frame> samples = scan(video, duration, directory, session.context.getGame());
         if (samples.isEmpty()) { throw new IOException("No frames available for candidate review"); }
         HighlightEvidence evidence = session.rules.interpret(samples);

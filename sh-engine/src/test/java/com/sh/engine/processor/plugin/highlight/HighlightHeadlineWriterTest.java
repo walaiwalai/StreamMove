@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 import com.sh.engine.service.OcrService;
+import dev.langchain4j.data.message.ImageContent;
 import com.alibaba.fastjson.*;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.asr.AsrSegment;
@@ -26,6 +27,8 @@ public class HighlightHeadlineWriterTest {
     private LlmService llm;
     private File work;
     private File image;
+    private OcrService ocr;
+    private FfmpegFrameExtractor frames;
     @Test public void platformLimitIncludesTheEntireCreatorAndGamePrefix() throws Exception {
         when(llm.isEnabled()).thenReturn(true);
         when(llm.chat(anyList())).thenReturn(response("{title:'这波绕后把人都骗到了，最后那一下居然没拆成',focusId:'lead/action-001'}"),
@@ -181,7 +184,13 @@ public class HighlightHeadlineWriterTest {
         Files.delete(new File(work, "headline/final.json").toPath());
         assertEquals(title, writer.write(context(), selected, work).getTitle());
         assertEquals("GENERATED", read("headline/final.json").getString("origin"));
-        verify(llm, times(2)).chat(anyList());
+        verify(frames).evidence(any(), anyDouble(), anyDouble(), anyDouble(), any());
+        verify(ocr).recognizeBatch(argThat(images -> images.size() == 1), argThat(names -> names.size() == 1));
+        verify(llm, times(2)).chat(argThat(blocks -> blocks.stream().filter(ImageContent.class::isInstance).count() == 1));
+        Files.write(selected.get(0).getSource().toPath(), new byte[]{1});
+        when(llm.chat(anyList())).thenReturn(response("{candidates:[]}"));
+        assertNull(writer.write(context(), selected, work).getTitle());
+        verify(ocr, times(2)).recognizeBatch(anyList(), anyList());
     }
     @Test public void groundedColdDraftGetsOneEvidenceBoundRevisionWithItsActualCheckFeedback() throws Exception {
         when(llm.isEnabled()).thenReturn(true);
@@ -222,7 +231,7 @@ public class HighlightHeadlineWriterTest {
         work = temp.newFolder("work"); image = temp.newFile("frame.jpg");
         ImageIO.write(new BufferedImage(160, 90, BufferedImage.TYPE_INT_RGB), "jpg", image);
         HighlightModelClient model = new HighlightModelClient(); set(model, "llm", llm); set(writer, "model", model);
-        FfmpegFrameExtractor frames = mock(FfmpegFrameExtractor.class);
+        frames = mock(FfmpegFrameExtractor.class);
         when(frames.evidence(any(), anyDouble(), anyDouble(), anyDouble(), any())).thenAnswer(call -> {
             Constructor<FfmpegFrameExtractor.EvidenceFrame> constructor =
                     FfmpegFrameExtractor.EvidenceFrame.class.getDeclaredConstructor(double.class, File.class);
@@ -232,7 +241,7 @@ public class HighlightHeadlineWriterTest {
             for (double pts = from; pts < to - .000001; pts += step) { result.add(constructor.newInstance(pts, image)); }
             return result;
         });
-        OcrService ocr = mock(OcrService.class);
+        ocr = mock(OcrService.class);
         when(ocr.recognizeBatch(anyList(), anyList())).thenAnswer(call -> {
             List<List<OcrTextDetection>> result = new ArrayList<>();
             for (Object ignored : (List<?>) call.getArgument(0)) {
@@ -434,9 +443,10 @@ public class HighlightHeadlineWriterTest {
                 new LifeObservation(13, 12, 100, null, LifeState.ALIVE)));
         evidence.attachMedia(100, name, Collections.emptyList(), Collections.emptyList());
         Map<String, ImageEvidence> images = new LinkedHashMap<>();
-        images.put("start", new ImageEvidence(6, image.toString(), "digest"));
-        images.put("core", new ImageEvidence(10, image.toString(), "digest"));
-        images.put("end", new ImageEvidence(13, image.toString(), "digest"));
+        String digest = image.isFile() ? HighlightModelClient.imageDigest(Files.readAllBytes(image.toPath())) : "digest";
+        images.put("start", new ImageEvidence(6, image.toString(), digest));
+        images.put("core", new ImageEvidence(10, image.toString(), digest));
+        images.put("end", new ImageEvidence(13, image.toString(), digest));
         Decision d = new Decision(); d.setOutcome("highlight"); d.setScore(score);
         d.setActor("self"); d.setKind(Kind.MECHANICAL_OUTPLAY); d.setReason("visible operation");
         d.setStartEvidenceId("start"); d.setCoreEvidenceId("core"); d.setEndEvidenceId("end");

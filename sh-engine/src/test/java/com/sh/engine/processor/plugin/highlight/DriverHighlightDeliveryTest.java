@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.alibaba.fastjson.JSON;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.CommonParamCache;
@@ -41,11 +42,11 @@ public class DriverHighlightDeliveryTest {
                 Collections.singletonList(source), new File(directory, "work"));
         Files.createDirectories(context.getWorkDirectory().toPath());
         planner = mock(CandidateRecallPlanner.class);
-        when(planner.recall(eq(context), anyList(), any())).thenReturn(Collections.singletonList(
+        when(planner.recall(eq(context), anyList(), anyList(), any())).thenReturn(Collections.singletonList(
                 new CandidateRecallPlanner.Window(0, 20, 1, "event")));
         cutter = mock(CandidateMediaCutter.class);
         HighlightJob.Candidate first = candidate("c001"), second = candidate("c002");
-        when(cutter.cut(eq(context), anyList())).thenReturn(Arrays.asList(first, second));
+        when(cutter.cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList())).thenReturn(Arrays.asList(first, second));
         store = mock(CandidateObjectStore.class);
         stubUploads();
         doAnswer(call -> {
@@ -64,6 +65,7 @@ public class DriverHighlightDeliveryTest {
         when(cache.failedUploadHours()).thenReturn(36);
         set(delivery, "commonParamCache", cache);
         set(delivery, "planner", planner);
+        set(delivery, "clock", mock(SeiMediaClock.class));
         set(delivery, "cutter", cutter);
         set(delivery, "store", store);
         set(delivery, "queue", queue);
@@ -118,6 +120,28 @@ public class DriverHighlightDeliveryTest {
         verify(queue, never()).submit(any());
     }
 
+    @Test public void workerLostDuringCutSkipsBeforeUploading() throws Exception {
+        when(queue.isReady()).thenReturn(true, false);
+        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
+        verify(cutter).cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList());
+        verifyZeroInteractions(store);
+        verify(queue, never()).submit(any());
+    }
+
+    @Test public void failedReadinessCheckRetainsThePreparedCutForRetry() throws Exception {
+        IllegalStateException unavailable = new IllegalStateException("Redis unavailable");
+        when(queue.isReady()).thenReturn(true).thenThrow(unavailable);
+        try {
+            delivery.deliver(context, HighlightGame.LOL, timeline);
+            fail("Redis error treated as offline");
+        } catch (IllegalStateException expected) {
+            assertSame(unavailable, expected);
+        }
+        verifyZeroInteractions(store);
+        verify(queue, never()).submit(any());
+        assertTrue(new File(context.getWorkDirectory(), "job.json").isFile());
+    }
+
     @Test public void offlineSkipsBeforeAnyRecognitionOrUpload() throws Exception {
         when(queue.isReady()).thenReturn(false);
         assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
@@ -150,8 +174,8 @@ public class DriverHighlightDeliveryTest {
         assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
         verify(queue, times(1)).requireCapacity();
         verify(timeline, times(1)).scan(context, HighlightGame.LOL);
-        verify(planner, times(1)).recall(eq(context), anyList(), any());
-        verify(cutter, times(1)).cut(eq(context), anyList());
+        verify(planner, times(1)).recall(eq(context), anyList(), anyList(), any());
+        verify(cutter, times(1)).cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList());
         verify(store, times(1)).upload(anyString(), argThat(file -> file != null && file.getName().equals("c001.mp4")));
         ArgumentCaptor<HighlightJob> submitted = ArgumentCaptor.forClass(HighlightJob.class);
         verify(queue, times(1)).submit(submitted.capture());

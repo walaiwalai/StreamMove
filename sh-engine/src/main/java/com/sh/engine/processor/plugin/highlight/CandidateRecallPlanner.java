@@ -13,7 +13,6 @@ import com.sh.engine.processor.plugin.highlight.analysis.*;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import javax.annotation.Resource;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.*;
@@ -26,12 +25,11 @@ public class CandidateRecallPlanner {
     private static final int MIN_SCORE = 24;
     private static final int MAX_WINDOW_SECONDS = 180;
     private static final int CANDIDATE_BUDGET_SECONDS = 1800;
-    @Resource private SeiMediaClock clock;
 
     /** OCR 事件与可靠时钟内的弹幕热区合并，按显式总预算召回并保留原时间顺序。 */
-    public List<Window> recall(HighlightProcessContext context, List<Frame> samples, RemoteHighlightRules rules) throws IOException {
+    public List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
+                               List<Frame> samples, RemoteHighlightRules rules) throws IOException {
         Files.createDirectories(context.getWorkDirectory().toPath());
-        List<SeiMediaClock.Source> sources = clock.read(context.getSourceVideos());
         List<Window> windows = new ArrayList<>();
         File chat = new File(context.getRecordPath(), "damaku.txt");
         ChatTimeBasis alignment = !chat.isFile() ? ChatTimeBasis.NONE

@@ -84,11 +84,19 @@ public class SingleVideoPublicationTest {
         QuarkPanUploader uploader = new QuarkPanUploader();
         service.set(uploader, disk);
         UploadRequest request = new UploadRequest(record.toString(), Collections.singletonList(clip), null, "zip", "neutral");
+        when(disk.copyFileToNetDisk(UploadPlatformEnum.QUARK_PAN, clip, "neutral", "zip"))
+                .thenThrow(new IllegalStateException("Rename failed")).thenReturn("highlight.zip");
+        try {
+            uploader.upload(request);
+            fail("Failed rename accepted");
+        } catch (IllegalStateException expected) {
+            assertEquals("Rename failed", expected.getMessage());
+        }
+        assertTrue(FileStatusModel.loadFromFile(record.toString()).getUploadInfo().isEmpty());
         assertTrue(uploader.upload(request));
         assertTrue(uploader.upload(request));
-        verify(disk).copyFileToNetDisk(UploadPlatformEnum.QUARK_PAN, clip, "neutral");
-        verify(disk).renameFileSuffix(UploadPlatformEnum.QUARK_PAN, clip, "neutral", "zip");
-        assertEquals("highlight.mp4", FileStatusModel.loadFromFile(record.toString())
+        verify(disk, times(2)).copyFileToNetDisk(UploadPlatformEnum.QUARK_PAN, clip, "neutral", "zip");
+        assertEquals("highlight.zip", FileStatusModel.loadFromFile(record.toString())
                 .fetchRemoteVideoName("QUARK_PAN", clip.getName()));
     }
 }

@@ -12,7 +12,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
@@ -24,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import com.sh.engine.model.highlight.core.HighlightProcessContext;
 import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
-import static org.mockito.Mockito.*;
 
 public class FfmpegFrameExtractorTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
@@ -34,10 +32,7 @@ public class FfmpegFrameExtractorTest {
         MediaCmd.command("ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
                 "testsrc2=size=96x64:rate=1:duration=400", "-c:v", "libx264", "-preset", "ultrafast", video.toString());
         CandidateRecallPlanner planner = new CandidateRecallPlanner();
-        SeiMediaClock clock = mock(SeiMediaClock.class);
-        when(clock.read(anyList())).thenReturn(Collections.singletonList(new SeiMediaClock.Source(video, 400, 0, Collections.emptyList())));
-        Field clockField = CandidateRecallPlanner.class.getDeclaredField("clock");
-        clockField.setAccessible(true); clockField.set(planner, clock);
+        List<SeiMediaClock.Source> sources = Collections.singletonList(new SeiMediaClock.Source(video, 400, 0, Collections.emptyList()));
         List<Frame> events = new ArrayList<>();
         for (int second = 0; second < 400; second += 4) {
             LolFrameDetection row = new LolFrameDetection();
@@ -48,7 +43,7 @@ public class FfmpegFrameExtractorTest {
         }
         HighlightProcessContext context = new HighlightProcessContext(temporary.getRoot().toString(),
                 Collections.singletonList(video), temporary.newFolder());
-        List<CandidateRecallPlanner.Window> windows = planner.recall(context, events, new LolRemoteHighlightRules());
+        List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, events, new LolRemoteHighlightRules());
         Assert.assertTrue(windows.size() > 1);
         Assert.assertTrue(windows.stream().allMatch(window -> window.getEnd() - window.getStart() <= 180));
         FfmpegFrameExtractor extractor = new FfmpegFrameExtractor();

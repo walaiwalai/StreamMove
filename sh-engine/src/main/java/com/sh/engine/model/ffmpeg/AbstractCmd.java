@@ -107,7 +107,7 @@ public abstract class AbstractCmd {
         DefaultExecutor executor = new DefaultExecutor();
 
         // 设置超时监控
-        this.watchdog = new ExecuteWatchdog(TimeUnit.SECONDS.toMillis(timeoutSeconds));
+        this.watchdog = new CommandWatchdog(TimeUnit.SECONDS.toMillis(timeoutSeconds));
         executor.setWatchdog(watchdog);
 
         executor.setStreamHandler(outputHandler());
@@ -167,6 +167,35 @@ public abstract class AbstractCmd {
                 // 其他未知异常（原逻辑的兜底Exception）
                 log.info("Unexpected command error, type: {}", getClass().getSimpleName());
                 throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command execution failed", e);
+            }
+        }
+    }
+
+    /** Commons Exec 1.3 的 destroyProcess 会等待 start，拒绝执行或启动失败时永远等不到。 */
+    private static final class CommandWatchdog extends ExecuteWatchdog {
+        private boolean started;
+        private boolean cancelRequested;
+
+        private CommandWatchdog(long timeoutMillis) {
+            super(timeoutMillis);
+        }
+
+        @Override
+        public synchronized void start(Process process) {
+            super.start(process);
+            started = true;
+            if (cancelRequested) {
+                super.destroyProcess();
+            }
+        }
+
+        @Override
+        public synchronized void destroyProcess() {
+            if (started) {
+                super.destroyProcess();
+            } else {
+                // 中断可能先于进程启动，迟到的进程仍需终止。
+                cancelRequested = true;
             }
         }
     }

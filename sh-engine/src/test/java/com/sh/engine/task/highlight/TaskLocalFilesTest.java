@@ -27,7 +27,7 @@ public class TaskLocalFilesTest {
             job.setJobId("batch");
             job.setRecordedAt("2026-12-12-10-00-00");
             assertEquals(recordings.resolve(".highlight-tasks/batch/2026-12-12-10-00-00"),
-                    context.getBean(TaskLocalFiles.class).directory(job));
+                    context.getBean(TaskLocalFiles.class).directory(job.getJobId(), job.getRecordedAt()));
         }
     }
 

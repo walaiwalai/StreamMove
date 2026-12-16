@@ -49,9 +49,9 @@ public class HighlightReviewCheckpoint {
     }
 
     /** 输入摘要、公开主体、规则/提示词与模型配置共同决定有效性。 */
-    public String identity(File source, HighlightContentContext context, String rulesVersion, String model) throws IOException {
+    public String identity(String input, HighlightContentContext context, String rulesVersion, String model) {
         return DigestUtils.sha256Hex(
-                FileStoreUtil.sha256(source) + ":" + JSON.toJSONString(context) + ":" + rulesVersion + ":" + model);
+                input + ":" + JSON.toJSONString(context) + ":" + rulesVersion + ":" + model);
     }
 
     /** 只有匹配的完整阶段结果可复用；引用图片缺失或摘要不符时明确拒绝旧检查点。 */

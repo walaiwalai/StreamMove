@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.alibaba.fastjson.JSON;
 import com.sh.config.configuration.DriverMode;
 import com.sh.config.manager.CommonParamCache;
@@ -27,6 +28,7 @@ import java.util.*;
 public class DriverHighlightDelivery {
     @Resource private CommonParamCache commonParamCache;
     @Resource private CandidateRecallPlanner planner;
+    @Resource private SeiMediaClock clock;
     @Resource private CandidateMediaCutter cutter;
     @Resource private CandidateObjectStore store;
     @Resource private HighlightTaskQueue queue;
@@ -60,13 +62,18 @@ public class DriverHighlightDelivery {
                 log.info("Mac disconnected during scan, skipping highlights: {}", context.getRecordPath());
                 return true;
             }
-            List<CandidateRecallPlanner.Window> windows = planner.recall(context, frames,
+            List<SeiMediaClock.Source> sources = clock.read(context.getSourceVideos());
+            List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames,
                     RemoteHighlightRules.forGame(game, config.getHighlightGamePlayerName()));
             if (windows.isEmpty()) { return true; }
             job = identity(context, config, game);
             job.setPublication(publication);
-            job.setCandidates(cutter.cut(context, windows));
+            job.setCandidates(cutter.cut(context.getWorkDirectory().toPath(), sources, windows));
             FileStoreUtil.saveAtomically(saved, job);
+            if (!queue.isReady()) {
+                log.info("Mac disconnected during cutting, skipping highlights: {}", context.getRecordPath());
+                return true;
+            }
         }
         uploadPrepared(context, job, saved);
         store.authorize(job.assets());

@@ -3,7 +3,7 @@ package com.sh.engine.processor.plugin.highlight;
 import com.sh.engine.service.impl.VideoMergeServiceImpl;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
-import com.sh.engine.model.highlight.core.HighlightProcessContext;
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.sh.engine.model.ffmpeg.MediaCmd;
 import com.sh.engine.task.highlight.HighlightJob.Candidate;
 import org.junit.*;
@@ -26,8 +26,7 @@ public class CandidateMediaCutterTest {
         service.setAccessible(true);
         service.set(cutter, new VideoMergeServiceImpl());
         File work = temp.newFolder("work");
-        HighlightProcessContext context = new HighlightProcessContext(temp.getRoot().toString(), Arrays.asList(first, second), work);
-        List<Candidate> result = cutter.cut(context,
+        List<Candidate> result = cutter.cut(work.toPath(), new SeiMediaClock().read(Arrays.asList(first, second)),
                 Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")));
         assertEquals(1, result.size());
         Candidate candidate = result.get(0);

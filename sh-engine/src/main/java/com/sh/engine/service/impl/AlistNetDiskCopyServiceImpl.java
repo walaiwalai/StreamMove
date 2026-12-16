@@ -69,7 +69,8 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
     }
 
     @Override
-    public void copyFileToNetDisk(UploadPlatformEnum platform, File targetFile, String streamerName) {
+    public String copyFileToNetDisk(UploadPlatformEnum platform, File targetFile, String streamerName,
+                                    String renameSuffix) {
         long size = targetFile.length();
         Path root = Paths.get(videoSavePath).toAbsolutePath().normalize();
         Path file = targetFile.toPath().toAbsolutePath().normalize();
@@ -79,19 +80,29 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
         String relative = "/" + root.relativize(file.getParent()).toString().replace(File.separatorChar, '/');
         String destination = destinationDirectory(platform, targetFile, streamerName);
         String name = targetFile.getName();
+        int dot = name.lastIndexOf('.');
+        String finalName = StringUtils.isBlank(renameSuffix) ? name : (dot > 0 ? name.substring(0, dot) : name) + "." + renameSuffix;
         request("fs/mkdir", ImmutableMap.of("path", destination));
         String taskId = findActiveTask(relative + "/" + name, destination, platform);
-        if (taskId != null || !remoteFileMatches(destination, name, size)) {
+        // 已改名但本地未记账时直接复用最终文件，只有原名时只重试改名。
+        String remoteName = taskId == null ? findRemoteFile(destination, name, finalName, size) : null;
+        if (remoteName == null) {
             if (taskId == null) {
                 taskId = startCopy(LOCAL_MOUNT + relative, destination, name);
             }
             waitForCopy(platform, targetFile, taskId, size);
-            if (!remoteFileMatches(destination, name, size)) {
-                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
-                        "OpenList file missing after copy, task=" + taskId + ", file=" + name);
-            }
+            remoteName = findRemoteFile(destination, name, finalName, size);
+        }
+        if (name.equals(remoteName) && !name.equals(finalName)) {
+            request("fs/rename", ImmutableMap.of("path", destination + "/" + name, "name", finalName));
+            remoteName = findRemoteFile(destination, name, finalName, size);
+        }
+        if (!finalName.equals(remoteName)) {
+            throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
+                    "OpenList file missing: " + destination + "/" + finalName);
         }
         log.info("OpenList upload, platform: {}, file: {}, stage=verified progress=100%", platform, file);
+        return finalName;
     }
 
     /** 目标仍按主播和场次分目录，保证改后缀和已上传文件查询使用同一路径。 */
@@ -172,8 +183,8 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
         throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_TIMEOUT, "OpenList copy timed out: " + taskId);
     }
 
-    /** 强制刷新列表，绕过 OpenList 写入后的临时缓存。同名异大小时拒绝覆盖和记成功。 */
-    private boolean remoteFileMatches(String directory, String name, long size) {
+    /** 强制刷新目录并优先核对最终文件名。文件不存在时返回 null，同名异大小时拒绝覆盖。 */
+    private String findRemoteFile(String directory, String name, String finalName, long size) {
         JSONObject listing = request("fs/list", ImmutableMap.of("path", directory, "refresh", true,
                 "page", 1, "per_page", 0)).getJSONObject("data");
         JSONArray files = listing == null ? null : listing.getJSONArray("content");
@@ -181,33 +192,24 @@ public class AlistNetDiskCopyServiceImpl implements NetDiskCopyService {
                 || listing.getIntValue("total") != (files == null ? 0 : files.size())) {
             throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Incomplete OpenList listing for " + directory);
         }
+        JSONObject match = null;
         for (int i = 0; files != null && i < files.size(); i++) {
             JSONObject entry = files.getJSONObject(i);
-            if (!name.equals(entry.getString("name"))) {
-                continue;
+            String filename = entry.getString("name");
+            if (finalName.equals(filename)) {
+                match = entry;
+                break;
             }
-            if (!Boolean.FALSE.equals(entry.getBoolean("is_dir")) || entry.getLongValue("size") != size) {
-                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
-                        "OpenList file conflict: " + directory + "/" + name + ", expected bytes=" + size);
+            if (name.equals(filename)) {
+                match = entry;
             }
-            return true;
         }
-        return false;
-    }
-
-    @Override
-    public void renameFileSuffix(UploadPlatformEnum platform, File targetFile, String streamerName, String newSuffix) {
-        if (StringUtils.isBlank(newSuffix)) {
-            return;
+        if (match == null) { return null; }
+        if (!Boolean.FALSE.equals(match.getBoolean("is_dir")) || match.getLongValue("size") != size) {
+            throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR,
+                    "OpenList file conflict: " + directory + "/" + match.getString("name") + ", expected bytes=" + size);
         }
-        String name = targetFile.getName();
-        int dot = name.lastIndexOf('.');
-        String newName = (dot > 0 ? name.substring(0, dot) : name) + "." + newSuffix;
-        if (!name.equals(newName)) {
-            String path = destinationDirectory(platform, targetFile, streamerName) + "/" + name;
-            request("fs/rename", ImmutableMap.of("path", path, "name", newName));
-            log.info("OpenList file renamed, path: {}, name: {}", path, newName);
-        }
+        return match.getString("name");
     }
 
     /** OpenList 用 HTTP 200 携带业务状态码。只有明确拒绝登录态时才重新鉴权一次。 */

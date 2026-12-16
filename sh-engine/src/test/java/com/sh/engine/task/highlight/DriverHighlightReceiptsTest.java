@@ -3,8 +3,7 @@ package com.sh.engine.task.highlight;
 import com.alibaba.fastjson.JSON;
 import com.sh.message.service.MsgSendService;
 import org.junit.Test;
-import org.redisson.api.RStream;
-import org.redisson.api.stream.StreamMessageId;
+import org.redisson.api.RMap;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -16,16 +15,14 @@ import static org.mockito.ArgumentMatchers.*;
 public class DriverHighlightReceiptsTest {
     @Test public void partialDeletionRetriesAndCannotBlockFinalNotifications() throws Exception {
         HighlightTaskQueue queue = mock(HighlightTaskQueue.class);
-        RStream<String, String> accepted = mock(RStream.class), results = mock(RStream.class);
+        RMap<String, String> accepted = mock(RMap.class), results = mock(RMap.class);
         when(queue.transfers("test")).thenReturn(accepted); when(queue.results("test")).thenReturn(results);
         HighlightTransfer value = takeover();
-        StreamMessageId id = new StreamMessageId(1, 0);
-        when(accepted.range(any(), any())).thenReturn(Collections.singletonMap(id,
-                Collections.singletonMap("transfer", JSON.toJSONString(value))));
+        String key = value.getKind() + ":" + value.getJobId();
+        when(accepted.readAllMap()).thenReturn(Collections.singletonMap(key, JSON.toJSONString(value)));
         HighlightReceipt receipt = new HighlightReceipt(); receipt.setProducerId("test");
         receipt.setJobId(value.getJobId()); receipt.setOutcome(HighlightReceipt.Outcome.DELIVERED);
-        when(results.range(any(), any())).thenReturn(Collections.singletonMap(id,
-                Collections.singletonMap("receipt", JSON.toJSONString(receipt))));
+        when(results.readAllMap()).thenReturn(Collections.singletonMap(value.getJobId(), JSON.toJSONString(receipt)));
         CandidateObjectStore store = mock(CandidateObjectStore.class);
         doThrow(new IOException("delete unavailable")).doNothing().when(store).delete(any());
         MsgSendService messages = mock(MsgSendService.class);
@@ -33,11 +30,11 @@ public class DriverHighlightReceiptsTest {
         set(driver, "queue", queue); set(driver, "store", store); set(driver, "messages", messages);
         set(driver, "producerId", "test");
         poll(driver);
-        verify(accepted, never()).remove(id);
+        verify(accepted, never()).remove(key, JSON.toJSONString(value));
         verify(messages).sendText(anyString());
         poll(driver);
         verify(store, times(2)).delete(any());
-        verify(accepted).remove(id);
+        verify(accepted).remove(key, JSON.toJSONString(value));
     }
 
     @Test public void rejectsCrossJobDeletionReferencesBeforeCallingTheSdk() throws Exception {
@@ -70,26 +67,24 @@ public class DriverHighlightReceiptsTest {
 
     @Test public void badReceiptDoesNotBlockTheNextNotification() throws Exception {
         HighlightTaskQueue queue = mock(HighlightTaskQueue.class);
-        RStream<String, String> transfers = mock(RStream.class);
-        RStream<String, String> results = mock(RStream.class);
+        RMap<String, String> transfers = mock(RMap.class);
+        RMap<String, String> results = mock(RMap.class);
         when(queue.transfers("test")).thenReturn(transfers);
         when(queue.results("test")).thenReturn(results);
         HighlightReceipt valid = new HighlightReceipt();
         valid.setProducerId("test");
         valid.setJobId("ready");
         valid.setOutcome(HighlightReceipt.Outcome.DELIVERED);
-        StreamMessageId first = new StreamMessageId(1, 0);
-        StreamMessageId second = new StreamMessageId(2, 0);
-        Map<StreamMessageId, Map<String, String>> entries = new LinkedHashMap<>();
-        entries.put(first, Collections.singletonMap("receipt", "{broken"));
-        entries.put(second, Collections.singletonMap("receipt", JSON.toJSONString(valid)));
-        when(results.range(StreamMessageId.MIN, StreamMessageId.MAX)).thenReturn(entries);
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("broken", "{broken");
+        entries.put("ready", JSON.toJSONString(valid));
+        when(results.readAllMap()).thenReturn(entries);
         DriverHighlightReceipts driver = new DriverHighlightReceipts();
         set(driver, "queue", queue);
         set(driver, "messages", mock(MsgSendService.class));
         set(driver, "producerId", "test");
         poll(driver);
-        verify(results, never()).remove(first);
-        verify(results).remove(second);
+        verify(results, never()).remove("broken", "{broken");
+        verify(results).remove("ready", JSON.toJSONString(valid));
     }
 }
