@@ -38,7 +38,7 @@ public abstract class AbstractNetDiskUploader extends Uploader {
         if (!isExisted) {
             throw new StreamerRecordException(ErrorEnum.INVALID_PARAM);
         }
-        log.info(getType() + " uploader init success");
+        log.info("{} uploader init success", getType());
     }
 
     @Override
@@ -48,7 +48,8 @@ public abstract class AbstractNetDiskUploader extends Uploader {
                 .sorted(Comparator.comparingLong(File::lastModified))
                 .collect(Collectors.toList());
         if (CollectionUtils.isEmpty(files)) {
-            return true;
+            log.warn("No video to upload, platform: {}, path: {}", getType(), recordPath);
+            return false;
         }
         for (File targetFile : files) {
             RemoteSeverVideo remoteSeverVideo = getUploadedVideo(recordPath, targetFile);

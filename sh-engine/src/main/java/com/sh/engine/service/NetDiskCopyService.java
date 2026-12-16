@@ -18,11 +18,7 @@ public interface NetDiskCopyService {
     boolean checkBasePathExist(UploadPlatformEnum platform);
 
     /**
-     * 从本地存储拷贝到目标网盘
-     *
-     * @param platform
-     * @param targetFile
-     * @return 任务id
+     * 从本地存储拷贝到目标网盘。仅在远端文件核对成功后返回，任务失败或结果未知时抛出异常。
      */
     void copyFileToNetDisk(UploadPlatformEnum platform, File targetFile);
 

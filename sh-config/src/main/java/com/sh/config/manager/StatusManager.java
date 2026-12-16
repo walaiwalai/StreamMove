@@ -24,9 +24,9 @@ public class StatusManager {
     private static ConcurrentMap<String, String> recordStatusMap = Maps.newConcurrentMap();
 
     /**
-     * 录播完的录像上传状态（文件按时间粒度划分），key为streamer，value录播文件地址
+     * 按录像目录记录当前投稿平台，投稿结束后释放占用。
      */
-    private static ConcurrentMap<String, String> uploadStatusMap = Maps.newConcurrentMap();
+    private static final ConcurrentMap<String, String> uploadStatusMap = Maps.newConcurrentMap();
 
     /**
      * 当前录完的录像是否在被处理，key为录播文件地址，value当前处理的阶段
@@ -42,7 +42,7 @@ public class StatusManager {
         }
         sb.append("\nThere are ").append(uploadStatusMap.keySet().size()).append(" streamers uploading, they are: ");
         for (Map.Entry<String, String> entry : uploadStatusMap.entrySet()) {
-            sb.append("\nname: ").append(entry.getKey()).append(", path: ").append(entry.getValue());
+            sb.append("\nplatform: ").append(entry.getValue()).append(", path: ").append(entry.getKey());
         }
         sb.append("\nThere are ").append(postProcessMap.keySet().size()).append(" streamers processing, they are: ");
         for (Map.Entry<String, String> entry : postProcessMap.entrySet()) {
