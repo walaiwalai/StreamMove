@@ -4,7 +4,6 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.utils.OkHttpClientUtil;
 import com.sh.engine.constant.StreamChannelTypeEnum;
 import com.sh.engine.event.StreamRecordEndEvent;
 import com.sh.engine.event.StreamRecordStartEvent;
@@ -73,15 +72,12 @@ public class StreamrecorderIOChecker extends AbstractRoomChecker {
         int limit = CollectionUtils.isNotEmpty(streamerConfig.getCertainVodUrls()) ? 100 : 10;
         String url = String.format("https://streamrecorder.io/api/user/recordingsv2?targetid=%s&offset=0&limit=%d", targetId, limit);
 
-        return loginManager.executeWithCookies(cookieString -> {
-            Request request = new Request.Builder()
-                    .url(url)
-                    .get()
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("Cookie", cookieString)
-                    .build();
-            return OkHttpClientUtil.execute(request);
-        });
+        Request request = new Request.Builder()
+                .url(url)
+                .get()
+                .addHeader("Content-Type", "application/json")
+                .build();
+        return loginManager.executeWithCookies(request);
     }
 
     private StreamRecorder fetchCertainRecords(StreamerConfig streamerConfig, JSONObject respObj) {

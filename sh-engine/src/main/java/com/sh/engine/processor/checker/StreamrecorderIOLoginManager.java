@@ -1,5 +1,8 @@
 package com.sh.engine.processor.checker;
 
+import com.alibaba.fastjson.JSON;
+import com.sh.config.exception.ErrorEnum;
+import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.utils.FileStoreUtil;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.Cookie;
@@ -16,6 +19,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
@@ -23,7 +27,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -36,6 +39,11 @@ public class StreamrecorderIOLoginManager {
     private static final String DOMAIN = "streamrecorder.io";
     private static final String COOKIES_FILE_NAME = "streamrecorder-io-cookies.txt";
 
+    private static final long LOGIN_COOLDOWN_MILLIS = TimeUnit.MINUTES.toMillis(1);
+    private static final int READ_TIMEOUT_SECONDS = 30;
+    private static final int CALL_TIMEOUT_SECONDS = 60;
+    private static final String NOT_AUTHENTICATED = "Not authenticated";
+
     private final Object loginMonitor = new Object();
     private final CustomCookieJar cookieJar = new CustomCookieJar();
     private final OkHttpClient client = new OkHttpClient.Builder()
@@ -43,10 +51,18 @@ public class StreamrecorderIOLoginManager {
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build();
+
+    // 录像请求只携带本次快照，避免 OkHttp 用登录中的临时 Cookie 覆盖请求头。
+    private final OkHttpClient recordingsClient = client.newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .followRedirects(false)
             .build();
 
     private long cookieGeneration;
+    private long loginRetryAtMillis;
 
     @Value("${streamerrecord.io.name}")
     private String name;
@@ -56,65 +72,78 @@ public class StreamrecorderIOLoginManager {
     private String accountSavePath;
 
     /**
-     * 使用当前 Cookie 执行请求。Cookie 失效时只由一个线程重新登录，其他线程等待后重试。
+     * 获取录像列表。仅在明确未认证时刷新一次，网络故障留给下一轮房间检查。
      */
-    public <T> T executeWithCookies(Function<String, T> request) {
-        AuthenticationSnapshot authentication = ensureCookiesValid();
-        try {
-            return request.apply(authentication.cookieString);
-        } catch (RuntimeException e) {
-            log.error("Cookie expired, refreshing and retrying...", e);
-            AuthenticationSnapshot refreshed = refreshCookiesAfterFailure(authentication.cookieGeneration);
-            return request.apply(refreshed.cookieString);
+    String executeWithCookies(Request request) {
+        AuthenticationSnapshot authentication = authenticationFor(null);
+        for (int attempt = 0; ; attempt++) {
+            Request authenticated = request.newBuilder().header("Cookie", authentication.cookieString).build();
+            try (Response response = recordingsClient.newCall(authenticated).execute()) {
+                if (response.isSuccessful()) {
+                    return response.body().string();
+                }
+                if (attempt > 0 || !isUnauthenticated(response)) {
+                    throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR,
+                            "Streamrecorder recordings request failed, HTTP " + response.code());
+                }
+            } catch (IOException e) {
+                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR,
+                        "Failed to fetch Streamrecorder recordings", e);
+            }
+            authentication = authenticationFor(authentication);
         }
     }
 
-    private AuthenticationSnapshot ensureCookiesValid() {
+    /** 普通 403 也可能来自访问限制，只有明确的未认证响应才允许重新登录。 */
+    private boolean isUnauthenticated(Response response) throws IOException {
+        if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            return true;
+        }
+        if (response.code() != HttpURLConnection.HTTP_FORBIDDEN) {
+            return false;
+        }
+        String body = response.body().string();
+        return JSON.isValidObject(body) && NOT_AUTHENTICATED.equals(JSON.parseObject(body).getString("detail"));
+    }
+
+    /**
+     * 首次请求传入 null。收到未认证响应后，只清理被拒绝的版本，复用其他线程已刷新的会话。
+     */
+    private AuthenticationSnapshot authenticationFor(AuthenticationSnapshot rejected) {
         synchronized (loginMonitor) {
+            if (System.currentTimeMillis() < loginRetryAtMillis) {
+                throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Streamrecorder login is cooling down");
+            }
+            if (rejected != null && rejected.cookieGeneration == cookieGeneration) {
+                log.info("Refreshing expired Streamrecorder cookies");
+                clearAllCookies();
+                return loginAndUpdateGeneration();
+            }
             if (!cookieJar.getCookiesByDomain(DOMAIN).isEmpty()) {
                 return captureAuthenticationSnapshot();
             }
-
             if (loadCookiesFromFile()) {
                 cookieGeneration++;
                 return captureAuthenticationSnapshot();
             }
-
-            log.info("No valid cookies found, performing login...");
-            loginAndUpdateGeneration(false);
-            return captureAuthenticationSnapshot();
+            return loginAndUpdateGeneration();
         }
     }
 
-    private AuthenticationSnapshot refreshCookiesAfterFailure(long failedCookieGeneration) {
-        synchronized (loginMonitor) {
-            if (cookieGeneration != failedCookieGeneration) {
-                log.info("Cookies already refreshed by another thread, reusing login result");
-                return captureAuthenticationSnapshot();
-            }
-
-            log.info("Refreshing expired cookies...");
-            loginAndUpdateGeneration(true);
-            return captureAuthenticationSnapshot();
-        }
-    }
-
-    /**
-     * 必须在 loginMonitor 内调用。
-     */
-    private void loginAndUpdateGeneration(boolean clearBeforeLogin) {
-        if (clearBeforeLogin) {
-            clearAllCookies();
-        }
-
+    /** 必须持有 loginMonitor。只有登录成功并取得 Cookie 后才能发布新版本。 */
+    private AuthenticationSnapshot loginAndUpdateGeneration() {
         try {
             doLogin();
+            if (cookieJar.getCookiesByDomain(DOMAIN).isEmpty()) {
+                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Streamrecorder login returned no cookies");
+            }
         } catch (RuntimeException e) {
+            loginRetryAtMillis = System.currentTimeMillis() + LOGIN_COOLDOWN_MILLIS;
             clearAllCookies();
             throw e;
-        } finally {
-            cookieGeneration++;
         }
+        cookieGeneration++;
+        return captureAuthenticationSnapshot();
     }
 
     private AuthenticationSnapshot captureAuthenticationSnapshot() {
@@ -134,6 +163,9 @@ public class StreamrecorderIOLoginManager {
             }
 
             cookieJar.loadCookiesFromString(cookieString, DOMAIN);
+            if (cookieJar.getCookiesByDomain(DOMAIN).isEmpty()) {
+                return false;
+            }
             log.info("Loaded cookies from file");
             return true;
         } catch (Exception e) {
@@ -169,8 +201,7 @@ public class StreamrecorderIOLoginManager {
             getLoginPage();
             postLoginRequest();
         } catch (IOException e) {
-            log.error("Login failed", e);
-            throw new RuntimeException("Failed to login to streamrecorder.io", e);
+            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Failed to login to streamrecorder.io", e);
         }
     }
 
