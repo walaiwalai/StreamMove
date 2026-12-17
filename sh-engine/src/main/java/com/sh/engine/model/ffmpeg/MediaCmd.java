@@ -107,9 +107,14 @@ public final class MediaCmd extends AbstractCmd {
 
     /** 短媒体命令统一检查超时与退出结果，异常保留原因，不暴露完整参数。 */
     public static String command(String... args) throws IOException, InterruptedException {
+        return command(COMMAND_TIMEOUT_SECONDS, args);
+    }
+
+    /** 按指定的秒数限制单次媒体命令，正常退出后返回标准输出。 */
+    public static String command(long timeoutSeconds, String... args) throws IOException, InterruptedException {
         MediaCmd cmd = new MediaCmd(Arrays.asList(args));
         try {
-            cmd.execute(COMMAND_TIMEOUT_SECONDS);
+            cmd.execute(timeoutSeconds);
         } catch (StreamerRecordException error) {
             if (Thread.currentThread().isInterrupted()) {
                 InterruptedException interrupted = new InterruptedException("Media command interrupted");

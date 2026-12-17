@@ -11,10 +11,13 @@ import java.util.stream.Collectors;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /** 准确截取并保留原分辨率音频；每个跨文件切片都有明确时间映射。 */
 @Component
 public class CandidateMediaCutter {
+    private static final long CUT_TIMEOUT_SECONDS = TimeUnit.HOURS.toSeconds(1);
+
     @Resource private VideoMergeService videoMergeService;
 
     /** 粗剪使用准确 seek 重编码，消除码流复制的关键帧偏移，不降低候选分辨率。 */
@@ -61,7 +64,7 @@ public class CandidateMediaCutter {
             candidate.getSources().add(mapping);
             File piece = directory.resolve(candidate.getCandidateId() + "-part-" + index + ".mp4").toFile();
             DiskSpaceGuard.writing(directory);
-            MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", Double.toString(start),
+            MediaCmd.command(CUT_TIMEOUT_SECONDS, "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", Double.toString(start),
                     "-i", source.getAbsolutePath(), "-t", Double.toString(end - start), "-map", "0:v:0", "-map", "0:a:0",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", "2", "-c:a", "aac", "-b:a", "192k",
                     "-avoid_negative_ts", "make_zero", piece.getAbsolutePath());

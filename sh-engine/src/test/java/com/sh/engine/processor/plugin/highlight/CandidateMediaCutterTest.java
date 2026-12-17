@@ -1,5 +1,10 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sh.engine.model.ffmpeg.AbstractCmd;
+import org.slf4j.LoggerFactory;
 import com.sh.engine.service.impl.VideoMergeServiceImpl;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -26,8 +31,26 @@ public class CandidateMediaCutterTest {
         service.setAccessible(true);
         service.set(cutter, new VideoMergeServiceImpl());
         File work = temp.newFolder("work");
-        List<Candidate> result = cutter.cut(work.toPath(), new SeiMediaClock().read(Arrays.asList(first, second)),
-                Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")));
+        List<SeiMediaClock.Source> sources = new SeiMediaClock().read(Arrays.asList(first, second));
+        Logger logger = (Logger) LoggerFactory.getLogger(AbstractCmd.class);
+        ListAppender<ILoggingEvent> commands = new ListAppender<>();
+        commands.start();
+        logger.addAppender(commands);
+        List<Candidate> result;
+        try {
+            result = cutter.cut(work.toPath(), sources,
+                    Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")));
+        } finally {
+            logger.detachAppender(commands);
+            commands.stop();
+        }
+        // 两个源分片分别享有一小时，后续探测和校验仍使用短超时。
+        List<Long> timeouts = new ArrayList<>();
+        for (ILoggingEvent event : commands.list) {
+            if (event.getMessage().contains("timeoutSeconds")) { timeouts.add((Long) event.getArgumentArray()[1]); }
+        }
+        assertEquals(Arrays.asList(3600L, 3600L), timeouts.subList(0, 2));
+        assertEquals(Arrays.asList(120L, 120L), timeouts.subList(timeouts.size() - 2, timeouts.size()));
         assertEquals(1, result.size());
         Candidate candidate = result.get(0);
         assertEquals(2, candidate.getSources().size());

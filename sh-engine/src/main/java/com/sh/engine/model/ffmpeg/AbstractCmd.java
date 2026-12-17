@@ -102,7 +102,7 @@ public abstract class AbstractCmd {
             throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Command cancelled before execution", new InterruptedException());
         }
         CommandLine cmdLine = buildCommandLine();
-        log.info("Starting command, type: {}", getClass().getSimpleName());
+        log.info("Starting command, type: {}, timeoutSeconds: {}", getClass().getSimpleName(), timeoutSeconds);
 
         DefaultExecutor executor = new DefaultExecutor();
 
