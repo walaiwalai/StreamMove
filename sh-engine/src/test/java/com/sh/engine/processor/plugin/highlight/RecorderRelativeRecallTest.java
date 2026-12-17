@@ -34,7 +34,7 @@ public class RecorderRelativeRecallTest {
                 new File(work, "candidate-danmaku.json").toPath()), StandardCharsets.UTF_8), HighlightEvidence.ChatLine.class);
         assertEquals(10, mapped.size());
         assertEquals("reaction0", mapped.get(0).getText());
-        assertEquals(45, mapped.get(0).getSecond(), 0);
+        assertEquals(20, mapped.get(0).getSecond(), 0);
         assertEquals(HighlightEvidence.ChatTimeBasis.RECORDER_RELATIVE, mapped.get(0).getTimeBasis());
         assertEquals("\"RECORDER_RELATIVE\"", new String(Files.readAllBytes(new File(work, "chat-alignment.json").toPath()), StandardCharsets.UTF_8));
         assertFalse(new String(Files.readAllBytes(new File(work, "clock.json").toPath()), StandardCharsets.UTF_8).contains("wallMillis"));

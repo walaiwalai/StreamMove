@@ -4,6 +4,7 @@ import com.sh.engine.processor.plugin.highlight.HighlightTimelineProvider;
 import com.sh.engine.model.highlight.core.GameFrameDetection.ValorantFrameDetection;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
+import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
 import com.sh.engine.service.OcrService;
 import org.junit.Test;
 import java.io.*;
@@ -18,12 +19,13 @@ public class ValorantFrameBatchTest {
         HighlightTimelineProvider provider=new HighlightTimelineProvider();
         OcrService ocr=mock(OcrService.class);
         set(provider, "ocrClient", ocr);
-        List<List<byte[]>> batches = Collections.synchronizedList(new ArrayList<>());
+        Queue<Frame> recognized = new ConcurrentLinkedQueue<>();
         when(ocr.detectFrames(eq(HighlightGame.VALORANT), anyList())).thenAnswer(call -> {
             List<byte[]> images = call.getArgument(1);
-            assertTrue(images.size() <= 8);
-            batches.add(new ArrayList<>(images));
-            return Collections.nCopies(images.size(), new ValorantFrameDetection());
+            assertEquals(1, images.size());
+            ValorantFrameDetection detection = new ValorantFrameDetection();
+            detection.setWidth(100 + images.get(0)[0]);
+            return Collections.singletonList(detection);
         });
         BlockingQueue<InMemoryVideoFrame> queue=new ArrayBlockingQueue<>(32);
         for(int i=0;i<19;i++)queue.add(new InMemoryVideoFrame(i*4,new byte[]{(byte) i}));
@@ -32,18 +34,16 @@ public class ValorantFrameBatchTest {
         Method consume=HighlightTimelineProvider.class.getDeclaredMethod("consumeFrames",File.class,BlockingQueue.class,Queue.class,HighlightGame.class);consume.setAccessible(true);
         ExecutorService pool=Executors.newFixedThreadPool(2);
         try {
-            Callable<Void> worker=() -> {consume.invoke(provider,new File("P01.mp4"),queue,new ConcurrentLinkedQueue<>(),HighlightGame.VALORANT);return null;};
+            Callable<Void> worker=() -> {consume.invoke(provider,new File("P01.mp4"),queue,recognized,HighlightGame.VALORANT);return null;};
             Future<Void> a=pool.submit(worker),b=pool.submit(worker);a.get(3,TimeUnit.SECONDS);b.get(3,TimeUnit.SECONDS);
         } finally {pool.shutdownNow();}
         assertTrue(queue.isEmpty());
-        Set<Byte> frames = new HashSet<>();
-        for (List<byte[]> batch : batches) {
-            for (byte[] frame : batch) {
-                assertTrue(frames.add(frame[0]));
-            }
+        Set<Double> timestamps = new HashSet<>();
+        for (Frame frame : recognized) {
+            assertTrue(timestamps.add(frame.getPts()));
+            assertEquals(100 + frame.getPts() / 4, frame.getDetection().getWidth(), 0);
         }
-        assertEquals(19, frames.size());
-        assertTrue(batches.size() < 19);
+        assertEquals(19, timestamps.size());
         verify(ocr,never()).recognize(any(byte[].class),anyString());
     }
     private void set(Object bean,String name,Object value)throws Exception{Field f=bean.getClass().getDeclaredField(name);f.setAccessible(true);f.set(bean,value);}

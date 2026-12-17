@@ -23,8 +23,15 @@ import java.util.*;
 public class CandidateRecallPlanner {
     private static final int[] KILL_POINTS = {0, 14, 34, 48, 58};
     private static final int MIN_SCORE = 24;
-    private static final int MAX_WINDOW_SECONDS = 180;
-    private static final int CANDIDATE_BUDGET_SECONDS = 1800;
+    private static final int MAX_WINDOW_SECONDS = 120;
+    private static final int CANDIDATE_BUDGET_SECONDS = 600;
+    private static final int CHAT_ONLY_SECONDS = 180;
+    private static final int LEAD_SECONDS = 25;
+    private static final int CHAT_TAIL_SECONDS = 10;
+    private static final int GAME_TAIL_SECONDS = 15;
+    private static final int SETTLEMENT_DELAY_SECONDS = 20;
+    private static final int OUTCOME_POINTS = 18;
+    private static final int REACTION_TAIL_SECONDS = 5;
 
     /** OCR 事件与可靠时钟内的弹幕热区合并，按显式总预算召回并保留原时间顺序。 */
     public List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
@@ -118,8 +125,16 @@ public class CandidateRecallPlanner {
         for (Peak peak : peaks) {
             if (peak.getScore() < DanmakuCandidateRecall.STRONG_REACTION) { continue; }
             double center = peak.getSecond();
-            Window window = new Window(Math.max(start, center - 50), Math.min(end, center + 30),
-                    peak.getScore(), "danmaku");
+            // 观众可能在结算画面出现前就开始反应。保留结局供精审，不推断击杀或死亡归属。
+            OptionalDouble result = events.stream().filter(event -> "session_result".equals(event.getKind()))
+                    .mapToDouble(Event::getFirstSeen).filter(at -> at >= center && at <= center + SETTLEMENT_DELAY_SECONDS)
+                    .findFirst();
+            int outcome = result.isPresent() ? OUTCOME_POINTS : 0;
+            double tail = Math.max(center + CHAT_TAIL_SECONDS, result.orElse(center) + REACTION_TAIL_SECONDS);
+            Window window = new Window(Math.max(start, center - LEAD_SECONDS), Math.min(end, tail),
+                    peak.getScore() + outcome, result.isPresent() ? "session_result" : "danmaku");
+            window.gameScore = outcome;
+            result.ifPresent(window.events::add);
             window.anchor = center;
             window.reactions.add(Math.min(center, end));
             window.segmentStart = start;
@@ -139,14 +154,16 @@ public class CandidateRecallPlanner {
                     .max(Comparator.comparingInt(Peak::getScore)).orElse(null);
             int chat = peak == null ? 0 : peak.getScore();
             if (game == 0 || game + chat < MIN_SCORE) { continue; }
-            double to = b + 20;
+            double from = Math.max(start, a - LEAD_SECONDS);
+            double to = b + GAME_TAIL_SECONDS;
             if (chat >= 12) {
-                double initialEnd = Math.max(to, peak.getSecond() + 5);
+                double initialEnd = Math.max(to, peak.getSecond() + REACTION_TAIL_SECONDS);
                 to = peaks.stream().filter(later -> later.getScore() >= DanmakuCandidateRecall.STRONG_REACTION
-                                && later.getSecond() > initialEnd && later.getSecond() <= initialEnd + 40)
-                        .mapToDouble(later -> later.getSecond() + 5).findFirst().orElse(initialEnd);
+                                && later.getSecond() > initialEnd && later.getSecond() <= initialEnd + 40
+                                && later.getSecond() + REACTION_TAIL_SECONDS <= from + MAX_WINDOW_SECONDS)
+                        .mapToDouble(later -> later.getSecond() + REACTION_TAIL_SECONDS).findFirst().orElse(initialEnd);
             }
-            Window window = new Window(Math.max(start, a - 40), Math.min(end, to), game + chat, current.getKind());
+            Window window = new Window(from, Math.min(end, to), game + chat, current.getKind());
             window.anchor = b;
             window.segmentStart = start;
             window.gameScore = game;
@@ -173,18 +190,20 @@ public class CandidateRecallPlanner {
             outcome |= event.isOutcome();
         }
         int base = Math.max(KILL_POINTS[Math.min(kills, 4)], weak);
-        return Math.min(60, base + (assist ? 6 : 0) + (pressure ? 12 : 0) + (outcome ? 18 : 0));
+        return Math.min(60, base + (assist ? 6 : 0) + (pressure ? 12 : 0) + (outcome ? OUTCOME_POINTS : 0));
     }
 
     /** 先算合并后的净成本，超出任一限制则整条放弃，不改变已经入选的素材。 */
     static List<Window> mergeAndLimit(List<Window> proposals) {
         List<Window> ordered = new ArrayList<>(proposals);
-        Comparator<Window> ranking = Comparator.comparingDouble(Window::getScore).reversed()
+        Comparator<Window> ranking = Comparator.comparing((Window row) -> row.gameScore == 0)
+                .thenComparing(Comparator.comparingDouble(Window::getScore).reversed())
                 .thenComparing(Comparator.comparingInt(Window::getGameScore).reversed())
                 .thenComparingDouble(row -> row.end - row.start).thenComparingDouble(Window::getAnchor);
         ordered.sort(ranking);
         List<Window> selected = new ArrayList<>();
         double seconds = 0;
+        double chatSeconds = 0;
         for (Window proposal : ordered) {
             List<Window> overlaps = selected.stream().filter(row -> row.segmentStart == proposal.segmentStart
                     && row.start <= proposal.end && row.end >= proposal.start).collect(Collectors.toList());
@@ -195,7 +214,11 @@ public class CandidateRecallPlanner {
                 covered += old.end - old.start;
             }
             double cost = end - start - covered;
-            if (end - start > MAX_WINDOW_SECONDS + 1e-6 || seconds + cost > CANDIDATE_BUDGET_SECONDS + 1e-6) { continue; }
+            // 游戏窗口先选。随后纯弹幕只为新增的画面消耗兜底额度。
+            double chatCost = proposal.gameScore == 0 ? cost : 0;
+            if (end - start > MAX_WINDOW_SECONDS + 1e-6 || seconds + cost > CANDIDATE_BUDGET_SECONDS + 1e-6
+                    || chatSeconds + chatCost > CHAT_ONLY_SECONDS + 1e-6) { continue; }
+            chatSeconds += chatCost;
             Window best = overlaps.stream().min(ranking).orElse(proposal);
             Window merged = new Window(start, end, best.score, best.reason);
             merged.segmentStart = best.segmentStart;

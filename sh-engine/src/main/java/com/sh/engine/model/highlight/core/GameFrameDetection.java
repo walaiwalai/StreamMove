@@ -148,6 +148,7 @@ public abstract class GameFrameDetection implements Serializable {
         private static final long serialVersionUID = 1L;
         private Integer maxHealth;
         private String playerName;
+        private boolean operatorHud;
         private Boolean downed;
         private Boolean evacuating;
         private String result;

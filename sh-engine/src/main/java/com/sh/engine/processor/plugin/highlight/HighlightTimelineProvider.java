@@ -16,7 +16,6 @@ import com.sh.engine.model.highlight.core.HighlightProcessContext;
 import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
 import com.sh.engine.service.OcrService;
 import com.sh.config.utils.FileStoreUtil;
-import com.sh.engine.task.ComputeTasks;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -24,6 +23,7 @@ import javax.annotation.Resource;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Queue;
@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Component
 @Slf4j
 public class HighlightTimelineProvider {
-    private static final int CACHE_VERSION = 5;
+    private static final int CACHE_VERSION = 6;
     private static final int SAMPLE_INTERVAL_SECONDS = 4;
     private static final int OCR_WORKER_COUNT = 2;
     private static final int FRAME_QUEUE_CAPACITY = 8;
@@ -132,24 +132,9 @@ public class HighlightTimelineProvider {
             if (frame == END_OF_STREAM) {
                 return;
             }
-            List<InMemoryVideoFrame> batch = new ArrayList<>();
-            batch.add(frame);
-            boolean ended = false;
-            while (batch.size() < ComputeTasks.OCR_BATCH_SIZE) {
-                InMemoryVideoFrame next = frameQueue.poll();
-                if (next == null) { break; }
-                if (next == END_OF_STREAM) { ended = true; break; }
-                batch.add(next);
-            }
-            List<byte[]> images = new ArrayList<>();
-            for (InMemoryVideoFrame item : batch) {
-                images.add(item.getJpegData());
-            }
-            List<GameFrameDetection> detections = ocrClient.detectFrames(game, images);
-            for (int index = 0; index < batch.size(); index++) {
-                recognized.add(new Frame(batch.get(index).getTimestampSeconds(), sourceVideo.getName(), detections.get(index)));
-            }
-            if (ended) { return; }
+            // 整帧 JPEG 逐张交付，避免多张大图在弱网下阻塞同一次 Redis 提交。
+            GameFrameDetection detection = ocrClient.detectFrames(game, Collections.singletonList(frame.getJpegData())).get(0);
+            recognized.add(new Frame(frame.getTimestampSeconds(), sourceVideo.getName(), detection));
         }
     }
 

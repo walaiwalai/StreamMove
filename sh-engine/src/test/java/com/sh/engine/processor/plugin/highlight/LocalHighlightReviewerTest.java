@@ -182,7 +182,7 @@ public class LocalHighlightReviewerTest {
         assertEquals(6, result.getStart(), .001); assertEquals(15, result.getEnd(), .001);
         JSONObject raw = JSON.parseObject(read("review/assembly/action-001/response.json").getString("finalResponse"));
         assertFalse(raw.containsKey("start")); assertFalse(raw.containsKey("end"));
-        assertEquals("candidate-event-evidence-v23", read("review/assembly/action-001/request.json").getString("promptVersion"));
+        assertEquals("candidate-event-evidence-v24", read("review/assembly/action-001/request.json").getString("promptVersion"));
     }
 
     @Test public void modelReceivesBoundedReactionCountsAndOneTranscriptCopyInsteadOfRawChatRows() throws Exception {
@@ -378,6 +378,60 @@ public class LocalHighlightReviewerTest {
     }
     private void set(Object target, String field, Object value) throws Exception {
         Field f = target.getClass().getDeclaredField(field); f.setAccessible(true); f.set(target, value);
+    }
+
+    @Test public void laterSpeechAndSettlementGetTheirOwnImagesOutsideCombat() throws Exception {
+        settlementReview(AsrSegment.builder().startTime(57).endTime(60).text("我应该赶得上").build(), 7);
+        reviewer.review(mapping("outcome.mp4"), work, rules, context());
+        JSONObject frames = read("review/outcome/action-002/request.json").getJSONObject("inputIndex");
+        Set<Double> times = new HashSet<>();
+        for (Object frame : frames.values()) { times.add(((JSONObject) frame).getDoubleValue("pts")); }
+        assertTrue(times.toString(), times.containsAll(Arrays.asList(57d, 73d, 74d, 75d, 87d)));
+        assertFalse(times.contains(7d));
+        verify(llm, times(3)).chat(anyList());
+    }
+
+    @Test public void speechExtendingIntoNextSessionCannotTriggerSettlementReview() throws Exception {
+        settlementReview(AsrSegment.builder().startTime(86).endTime(94).text("这次不行，下次再来").build(), 7);
+        reviewer.review(mapping("late.mp4"), work, rules, context());
+        verify(llm, times(2)).chat(anyList());
+    }
+
+    @Test public void earlierCombatCannotCrowdTheSetupAndLastOperationOutOfSettlementReview() throws Exception {
+        settlementReview(AsrSegment.builder().startTime(65).endTime(68).text("我应该赶得上").build(),
+                50, 51, 53, 55, 56, 58, 60, 61, 62, 64);
+        reviewer.review(mapping("busy.mp4"), work, rules, context());
+        JSONObject frames = read("review/busy/action-002/request.json").getJSONObject("inputIndex");
+        Set<Double> times = new HashSet<>();
+        for (Object frame : frames.values()) { times.add(((JSONObject) frame).getDoubleValue("pts")); }
+        assertTrue(times.toString(), times.containsAll(Arrays.asList(65d, 73d, 74d, 75d, 87d)));
+        assertTrue(times.size() <= 12);
+    }
+
+    @Test public void settlementAlreadyVisibleInCombatStillNeedsTheCompleteSetupLine() throws Exception {
+        settlementReview(AsrSegment.builder().startTime(65).endTime(68).text("我应该赶得上").build(), 79);
+        reviewer.review(mapping("overlap.mp4"), work, rules, context());
+        JSONObject frames = read("review/overlap/action-002/request.json").getJSONObject("inputIndex");
+        assertTrue(frames.values().stream().anyMatch(frame -> ((JSONObject) frame).getDoubleValue("pts") == 65));
+        verify(llm, times(3)).chat(anyList());
+    }
+
+    private void settlementReview(AsrSegment speech, int... combatTimes) throws Exception {
+        List<Event> events = new ArrayList<>();
+        for (int time : combatTimes) { events.add(RemoteHighlightRules.event("defeat", "self", "target" + time, time, time - 1)); }
+        Event settlement = RemoteHighlightRules.event("session_result", "unknown", "result", 87, 86);
+        Event boundary = RemoteHighlightRules.event("boundary", "unknown", "session", 87, 87);
+        boundary.setSegment(1);
+        events.add(settlement);
+        events.add(boundary);
+        when(rules.interpret(anyList())).thenReturn(new HighlightEvidence(events, Collections.emptyList(),
+                Arrays.asList(LifeObservation.duringAction(74, 80, 80, 74), LifeObservation.duringAction(80, 0, 80, 74))));
+        when(asr.transcribeSegment(any(), anyInt(), anyInt())).thenReturn(Collections.singletonList(speech));
+        when(llm.chat(anyList())).thenAnswer(call -> {
+            List<Content> blocks = call.getArgument(0);
+            return blocks.size() == 1 ? response("{\"visualLineIds\":[\"line-001\"],\"reviews\":[{\"outcome\":\"not_highlight\",\"score\":2}]}")
+                    : answer(blocks, false);
+        });
     }
 
     @Test public void dialogueHintPrecedesVisualReviewAndKeepsLaterOutcome() throws Exception {

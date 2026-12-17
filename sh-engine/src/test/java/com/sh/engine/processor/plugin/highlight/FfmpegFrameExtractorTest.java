@@ -45,7 +45,7 @@ public class FfmpegFrameExtractorTest {
                 Collections.singletonList(video), temporary.newFolder());
         List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, events, new LolRemoteHighlightRules());
         Assert.assertTrue(windows.size() > 1);
-        Assert.assertTrue(windows.stream().allMatch(window -> window.getEnd() - window.getStart() <= 180));
+        Assert.assertTrue(windows.stream().allMatch(window -> window.getEnd() - window.getStart() <= 120));
         FfmpegFrameExtractor extractor = new FfmpegFrameExtractor();
         for (CandidateRecallPlanner.Window window : windows) {
             List<FfmpegFrameExtractor.EvidenceFrame> frames = extractor.evidence(video, window.getStart(), window.getEnd(), 30, temporary.newFolder());

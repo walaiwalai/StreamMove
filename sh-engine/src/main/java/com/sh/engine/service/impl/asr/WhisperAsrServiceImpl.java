@@ -84,7 +84,7 @@ public class WhisperAsrServiceImpl implements AsrService {
                             RequestBody.create(MediaType.parse("audio/wav"), audio)).build();
             Request request = new Request.Builder().url(endpoint.newBuilder()
                     .addQueryParameter("language", "zh").addQueryParameter("output", "json")
-                    .addQueryParameter("vad_filter", "true").build()).post(body).build();
+                    .addQueryParameter("vad_filter", "true").addQueryParameter("word_timestamps", "true").build()).post(body).build();
             try (Response response = client.newCall(request).execute()) {
                 if (!response.isSuccessful() || response.body() == null) {
                     throw new IllegalStateException("Whisper HTTP " + response.code());

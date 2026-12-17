@@ -46,6 +46,8 @@ public class WhisperAsrServiceImplTest {
                 assertEquals("BGM", segment.getEvent());
                 okhttp3.mockwebserver.RecordedRequest request = server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS);
                 assertTrue(request.getPath().startsWith("/asr?"));
+                assertEquals("true", request.getRequestUrl().queryParameter("vad_filter"));
+                assertEquals("true", request.getRequestUrl().queryParameter("word_timestamps"));
                 assertTrue(request.getBody().readUtf8().contains("name=\"audio_file\""));
             } finally { java.nio.file.Files.deleteIfExists(audio); }
         }

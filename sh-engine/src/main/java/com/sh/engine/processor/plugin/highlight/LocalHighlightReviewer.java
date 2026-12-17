@@ -34,7 +34,7 @@ import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.imag
 @Component
 @Slf4j
 public class LocalHighlightReviewer {
-    private static final String PROMPT_VERSION = "candidate-event-evidence-v23";
+    private static final String PROMPT_VERSION = "candidate-event-evidence-v24";
     private static final double PTS_COMPARISON_EPSILON = .000001;
     private static final int ACTION_IMAGES = 12;
     private static final int OVERVIEW_IMAGES = 6;
@@ -54,7 +54,7 @@ public class LocalHighlightReviewer {
             "从观众角度审核游戏片段：可以是精彩操作，也可以是有完整铺垫和结局的搞笑反转。图片带真实PTS。"
                 + "ASR可能误识别且不区分主播、队友和游戏语音；不能据此确定说话人、语气或笑声。弹幕只证明观众反应，不证明战果。"
                 + "优先核实起因、关键变化、结局是否为同一动作。revive_chain已合并同屏本人战报，复活前后同一对手被击杀两次，不能另加击杀，"
-                + "敌方存活人数和击杀次数不可互换。eliminationReason仅代表结算死因，不能推断意图。"
+                + "敌方存活人数和击杀次数不可互换。eliminationReason仅代表结算死因，不能推断意图。核对最后一次出现血条前后的操作及受击画面；跳帧、黑屏或死因不明不能当作反转。"
                 + "有原声与结算反差时用原句编号定位，保留能揭示实际结果的画面；观众延迟反馈不决定结束帧。"
                 + "先核对结构化本人HUD事实和图像过程，再判断稀缺性。lifeObservations中的死亡计时优先于残留正血量；"
                 + "不得把队友、死亡后的击杀提示当成本人复活。计分板、商店、等待、普通击杀和普通一换一不自动算精彩。"
@@ -156,27 +156,70 @@ public class LocalHighlightReviewer {
         HighlightFocus.observeReactions(evidence);
         evidence = evidence.withTimeline(mapping.getTimelineOrigin());
         List<HighlightClipReview> reviews = new ArrayList<>();
-        List<Double> cues = new ArrayList<>(mapping.getEventSeconds());
+        List<SpeechEvidence> speech = new ArrayList<>();
+        List<HighlightClipReview> dialogues = reviewDialogues(session, evidence, speech, directory);
+        List<HighlightEvidence> windows = includeSettlements(evidence, evidence.reviewWindows(), speech);
+        List<Double> cues = new ArrayList<>();
+        for (SpeechEvidence line : speech) {
+            cues.add((double) line.getStart());
+            cues.add(Math.min(evidence.getDuration(), line.getEnd() + OUTCOME_SECONDS));
+        }
+        cues.addAll(mapping.getEventSeconds());
         for (double peak : mapping.getReactionSeconds()) {
             cues.add(Math.max(0, peak - REACTION_LEAD_SECONDS));
             cues.add(peak);
         }
         for (SpeechEvidence line : evidence.echoedSpeech()) { cues.add((double) line.getStart()); }
-        List<HighlightClipReview> dialogues = reviewDialogues(session, evidence, cues, directory);
-        List<HighlightEvidence> windows = evidence.reviewWindows();
         for (int index = 0; index < windows.size(); index++) {
             HighlightEvidence window = windows.get(index);
             File action = new File(directory, String.format(Locale.ROOT, "action-%03d", index + 1));
             List<Frame> local = samples.stream().filter(frame -> frame.getPts() >= window.getContextStart()
                     && frame.getPts() <= window.getContextEnd()).collect(Collectors.toList());
-            if (!local.isEmpty()) { reviews.addAll(reviewAction(session, window, local, action, cues)); }
+            if (local.isEmpty()) { continue; }
+            List<Frame> overview = reviewImages(local, window, cues, speech);
+            reviews.addAll(reviewAction(session, window, local, action, overview));
         }
         reviews.addAll(dialogues);
         return reviews;
     }
 
+    /** 战斗已结束后出现的对白和结算单独审，避免把后续死亡剪进上一场交火。 */
+    private static List<HighlightEvidence> includeSettlements(HighlightEvidence evidence,
+                                                              List<HighlightEvidence> windows, List<SpeechEvidence> speech) {
+        if (windows.isEmpty() || speech.isEmpty()) { return windows; }
+        List<HighlightEvidence> result = new ArrayList<>(windows);
+        for (Event event : evidence.getEvents()) {
+            if (!"session_result".equals(event.getKind())) { continue; }
+            double end = event.getFirstSeen();
+            HighlightEvidence window = evidence.forAction(Collections.singletonList(event), 2 * OUTCOME_SECONDS, 1);
+            double action = lastHealthTime(window, end);
+            for (SpeechEvidence line : speech) {
+                if (!settlementCue(window, line, action, end)) { continue; }
+                if (windows.stream().noneMatch(existing -> existing.getEvents().contains(event)
+                        && existing.getContextStart() <= line.getStart() && existing.getContextEnd() >= line.getEnd())) {
+                    result.add(window);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    /** 结算页往往晚于实际操作，优先按近期最后一次正血量取帧和匹配对白。 */
+    private static double lastHealthTime(HighlightEvidence window, double end) {
+        return window.getLifeObservations().stream().filter(row -> row.getHealth() != null && row.getHealth() > 0)
+                .mapToDouble(LifeObservation::getPts).filter(time -> time <= end && end - time <= OUTCOME_SECONDS)
+                .max().orElse(end);
+    }
+
+    /** 结算前已开始、能完整保留且与操作相邻的原句才可作为取图线索。 */
+    private static boolean settlementCue(HighlightEvidence window, SpeechEvidence line, double action, double end) {
+        return line.getStart() >= window.getContextStart() && line.getStart() <= end
+                && line.getEnd() <= window.getContextEnd() && action - line.getEnd() <= OUTCOME_SECONDS;
+    }
+
     /** 先读原句与弹幕。纯对白独立核对，待画面兑现的原句同时为综合审核提供时间线索。 */
-    private List<HighlightClipReview> reviewDialogues(ReviewSession session, HighlightEvidence evidence, List<Double> cues,
+    private List<HighlightClipReview> reviewDialogues(ReviewSession session, HighlightEvidence evidence, List<SpeechEvidence> speech,
                                                      File directory) throws IOException {
         DialogueReviewProtocol input = new DialogueReviewProtocol(evidence, session.context);
         if (input.getSpeechIndex().isEmpty()) { return Collections.emptyList(); }
@@ -187,10 +230,7 @@ public class LocalHighlightReviewer {
         List<Decision> proposals;
         try {
             proposals = input.decodeProposals(response);
-            for (SpeechEvidence line : input.visualCues(response)) {
-                cues.add((double) line.getStart());
-                cues.add(Math.min(evidence.getDuration(), line.getEnd() + OUTCOME_SECONDS));
-            }
+            speech.addAll(input.visualCues(response));
         } catch (IOException invalid) {
             saveFailureAudit(group, "invalid_dialogue", invalid);
             throw invalid;
@@ -218,8 +258,7 @@ public class LocalHighlightReviewer {
 
     /** 同一组图片只问一次。已确认战果和完整反差直接进入比较，动作细节与存疑边界才补帧。 */
     private List<HighlightClipReview> reviewAction(ReviewSession session, HighlightEvidence evidence, List<Frame> samples,
-                                                   File directory, List<Double> cues) throws IOException {
-        List<Frame> overview = reviewImages(samples, evidence, cues);
+                                                   File directory, List<Frame> overview) throws IOException {
         String identity = session.identity + JSON.toJSONString(evidence.getEvents())
                 + JSON.toJSONString(overview.stream().map(Frame::getPts).collect(Collectors.toList()));
         Optional<List<HighlightClipReview>> previous = checkpoint.load(session.video, directory, identity);
@@ -354,12 +393,33 @@ public class LocalHighlightReviewer {
         return selected;
     }
 
+    /** 结算有延迟，先保留血条消失前后的操作和完整铺垫，避免此前战报耗尽取图名额。 */
+    private static List<Double> settlementMoments(HighlightEvidence evidence, List<SpeechEvidence> speech) {
+        List<Double> moments = new ArrayList<>();
+        for (Event event : evidence.getEvents()) {
+            if (!"session_result".equals(event.getKind())) { continue; }
+            double end = event.getFirstSeen();
+            moments.add(end);
+            double action = lastHealthTime(evidence, end);
+            if (action < end) {
+                moments.add(action - 1);
+                moments.add(action);
+                moments.add(action + 1);
+            }
+            for (SpeechEvidence line : speech) {
+                if (settlementCue(evidence, line, action, end)) { moments.add((double) line.getStart()); }
+            }
+        }
+        return moments;
+    }
+
     /** 战果与结局优先，语音和弹幕只定位，剩余名额均匀补充场景。 */
-    private static List<Frame> reviewImages(List<Frame> samples, HighlightEvidence evidence, List<Double> cues) {
+    private static List<Frame> reviewImages(List<Frame> samples, HighlightEvidence evidence, List<Double> cues,
+                                            List<SpeechEvidence> speech) {
         NavigableMap<Double, Frame> frames = new TreeMap<>();
         for (Frame frame : samples) { frames.put(frame.getPts(), frame); }
         Set<Frame> chosen = new LinkedHashSet<>();
-        List<Double> moments = new ArrayList<>();
+        List<Double> moments = settlementMoments(evidence, speech);
         for (Event event : evidence.getEvents()) {
             if (event.isChange() || event.isEligibleSelf() || event.getComboSize() != null
                     || event.getDeltaDeaths() != null && event.getDeltaDeaths() > 0) {

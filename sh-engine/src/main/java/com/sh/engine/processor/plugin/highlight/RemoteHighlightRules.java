@@ -147,6 +147,10 @@ public interface RemoteHighlightRules {
                     && Objects.equals(event.getActor(), prior.getActor())
                     && Objects.equals(event.getTarget(), prior.getTarget())) {
                 prior.setLastSeen(event.getLastSeen());
+                if (event.isOutcome()) {
+                    prior.setOutcome(true);
+                    prior.setText(event.getText());
+                }
                 return;
             }
         }

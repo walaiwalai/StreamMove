@@ -127,9 +127,12 @@ public class LifeEvidenceTest {
             Notice defeat = ((DeltaFrameDetection) frame.getDetection()).getEvents().get(0);
             defeat.setType("defeat");
             defeat.setTarget("玩家123");
-            defeat.setText("击败 玩家123");
+            defeat.setText(frame.getPts() == 12 ? "击败 玩家123 灭队" : "击败 玩家123");
         }
-        assertEquals(1, delta.interpret(frames).getObservedSelfKills());
+        HighlightEvidence evidence = delta.interpret(frames);
+        assertEquals(1, evidence.getObservedSelfKills());
+        assertEquals(1, evidence.getEvents().size());
+        assertTrue(evidence.getEvents().get(0).isOutcome());
     }
 
     @Test public void confirmedScoreJumpRestoresOwnPerspectiveWithoutInferringVictory() {

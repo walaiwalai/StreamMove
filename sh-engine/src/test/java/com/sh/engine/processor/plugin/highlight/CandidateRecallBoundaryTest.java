@@ -29,37 +29,83 @@ public class CandidateRecallBoundaryTest {
         a.setTargets(1);
         b.setTargets(1);
         List<Window> windows = CandidateRecallPlanner.proposals(Arrays.asList(a,b),
-                Arrays.asList(new Peak(105, 12), new Peak(145, 30)), 0, 200);
+                Arrays.asList(new Peak(105, 12), new Peak(119, 30)), 0, 200);
         Window game = windows.stream().filter(row -> row.getGameScore() == 34).findFirst().get();
         assertEquals(46, game.getScore(), 0);
-        assertEquals(20, game.getStart(), 0);
-        assertEquals(150, game.getEnd(), 0);
+        assertEquals(35, game.getStart(), 0);
+        assertEquals(124, game.getEnd(), 0);
         b.setSegment(1);
         assertTrue(CandidateRecallPlanner.proposals(Arrays.asList(a,b), Collections.emptyList(), 0, 200).isEmpty());
     }
 
     @Test public void rejectsOverlongUnionAndKeepsOriginalSelection() {
         List<Window> result = CandidateRecallPlanner.mergeAndLimit(Arrays.asList(
-                new Window(0, 100, 30, "early"), new Window(90, 210, 50, "best"),
-                new Window(180, 270, 25, "extra"), new Window(310, 400, 24, "next")));
+                new Window(0, 70, 30, "early"), new Window(60, 125, 50, "best"),
+                new Window(105, 170, 25, "extra"), new Window(310, 380, 24, "next")));
         assertEquals(2, result.size());
-        assertEquals(90, result.get(0).getStart(), 0);
-        assertEquals(270, result.get(0).getEnd(), 0);
+        assertEquals(60, result.get(0).getStart(), 0);
+        assertEquals(170, result.get(0).getEnd(), 0);
         assertEquals(50, result.get(0).getScore(), 0);
     }
 
-    @Test public void repeatedWeakOcrDoesNotDisplaceAnIndependentStrongerReactionUnderBudget() throws Exception {
-        CandidateRecallPlanner planner = new CandidateRecallPlanner();
-        List<CandidateRecallPlanner.Window> candidates = new ArrayList<>();
-        for (int index = 0; index < 10; index++) { candidates.add(new CandidateRecallPlanner.Window(0, 80, 1, "repeated notice")); }
-        candidates.add(new CandidateRecallPlanner.Window(200, 280, 4, "independent reaction"));
-        for (int i = 0; i < 12; i++) {
-            double start = 400 + i * 160;
-            candidates.add(new CandidateRecallPlanner.Window(start, start + 140, 5, "priority"));
+    @Test public void overlappingBattleAndDelayedSettlementKeepBothAnchors() {
+        Event result = RemoteHighlightRules.event("session_result", "unknown", "result", 96, 92);
+        List<Window> candidates = CandidateRecallPlanner.proposals(Collections.singletonList(result),
+                Collections.singletonList(new Peak(80, 24)), 0, 150);
+        Event battle = RemoteHighlightRules.event("kill", "self", "target", 42, 38);
+        battle.setTargets(3);
+        Event first = RemoteHighlightRules.event("kill", "self", "other", 21, 17);
+        first.setTargets(1);
+        candidates.addAll(CandidateRecallPlanner.proposals(Arrays.asList(first, battle),
+                Collections.emptyList(), 0, 150));
+        List<Window> selected = CandidateRecallPlanner.mergeAndLimit(candidates);
+        assertEquals(1, selected.size());
+        assertTrue(selected.get(0).getEvents().containsAll(Arrays.asList(42.0, 96.0)));
+    }
+
+    @Test public void gameEvidenceWinsOverLouderChatAndOnlyNewSecondsCount() {
+        Event event = RemoteHighlightRules.event("kill", "self", "enemy", 60, 59);
+        event.setTargets(2);
+        List<Window> candidates = CandidateRecallPlanner.proposals(Collections.singletonList(event),
+                Arrays.asList(new Peak(200, 40), new Peak(85.1, 35)), 0, 300);
+        // 游戏和相邻弹幕重叠 14.9 秒，另有 159.9 秒强峰。只计算净新增时恰好还能选入相邻弹幕。
+        candidates.add(new Window(300, 400, 39, "danmaku"));
+        candidates.add(new Window(450, 474.9, 38, "danmaku"));
+        List<Window> selected = CandidateRecallPlanner.mergeAndLimit(candidates);
+        assertEquals(4, selected.size());
+        assertEquals(35, selected.get(0).getStart(), 0);
+        assertEquals(95.1, selected.get(0).getEnd(), 0.001);
+        assertEquals(34, selected.get(0).getGameScore());
+    }
+
+    @Test public void limitsBothChatOnlyAndTotalAcrossSegments() {
+        List<Window> windows = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            double at = i * 100 + 50;
+            windows.add(new Window(at, at + 60, 40, "danmaku"));
         }
-        List<Window> windows = CandidateRecallPlanner.mergeAndLimit(candidates);
-        assertEquals(13, windows.size());
-        assertEquals(200, windows.get(0).getStart(), 0);
-        assertEquals(4, windows.get(0).getScore(), 0);
+        assertEquals(3, CandidateRecallPlanner.mergeAndLimit(windows).size());
+        for (int i = 0; i < 16; i++) {
+            double at = i * 100 + 2050;
+            Event event = RemoteHighlightRules.event("kill", "self", "enemy", at, at - 1);
+            event.setTargets(2);
+            windows.addAll(CandidateRecallPlanner.proposals(Collections.singletonList(event),
+                    Collections.emptyList(), at - 50, at + 50));
+        }
+        List<Window> selected = CandidateRecallPlanner.mergeAndLimit(windows);
+        assertEquals(15, selected.size());
+        assertTrue(selected.stream().allMatch(row -> row.getGameScore() == 34));
+    }
+
+    @Test public void earlyReactionKeepsDelayedResultWithoutAttributingItToTheStreamer() {
+        Event result = RemoteHighlightRules.event("session_result", "unknown", "result", 99, 95);
+        assertTrue(CandidateRecallPlanner.proposals(Collections.singletonList(result),
+                Collections.emptyList(), 0, 150).isEmpty());
+        List<Window> windows = CandidateRecallPlanner.proposals(Collections.singletonList(result),
+                Collections.singletonList(new Peak(80, 24)), 0, 150);
+        assertEquals(55, windows.get(0).getStart(), 0);
+        assertEquals(104, windows.get(0).getEnd(), 0);
+        assertFalse(result.isEligibleSelf());
+        assertEquals(0, result.getTargets());
     }
 }

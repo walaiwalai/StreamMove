@@ -14,6 +14,70 @@ import com.sh.engine.model.highlight.core.HighlightEvidence;
 import com.sh.engine.model.highlight.core.HighlightEvidence.*;
 
 public class RemoteGameRulesTest {
+    @Test public void deltaOperatorHudConfirmsOnlyAMatchingFeedDuringTheSameContinuousSession() {
+        Frame first = delta(0, "匿名玩家#271", false, notice("defeat", "玩家#394", "玩家#271"));
+        Frame second = delta(1, "玩家271", false, notice("defeat", "玩家#827", "玩家271"));
+        Frame other = delta(2, "玩家271", false, notice("defeat", "玩家#719", "玩家452"));
+        for (Frame frame : Arrays.asList(first, second, other)) {
+            ((DeltaFrameDetection) frame.getDetection()).setOperatorHud(true);
+        }
+        // 长时间没有 HUD 后，旧编号未重新核实；已登记的名字仍然有效。
+        HighlightEvidence observed = new DeltaRemoteHighlightRules("注册昵称").interpret(Arrays.asList(
+                first, second, other, delta(6, null, false), delta(10, null, false),
+                delta(14, "玩家271", false, notice("defeat", "玩家#852", "玩家271")),
+                delta(18, "注册昵称", false, notice("defeat", "玩家#853", "注册昵称"))));
+        assertEquals("unknown", observed.getEvents().get(0).getActor());
+        assertEquals("self", observed.getEvents().get(1).getActor());
+        assertEquals("271", observed.getEvents().get(1).getSelfId());
+        assertEquals("unknown", observed.getEvents().get(2).getActor());
+        assertEquals("unknown", observed.getEvents().get(3).getActor());
+        assertEquals("self", observed.getEvents().get(4).getActor());
+        assertEquals(2, observed.getObservedSelfKills());
+
+        // 读到其他人的 HUD 也不能延长原匿名身份的有效期。
+        assertEquals(1, new DeltaRemoteHighlightRules("注册昵称").interpret(Arrays.asList(first, second,
+                delta(5, "玩家452", false), delta(9, "玩家452", false),
+                delta(13, "玩家271", false, notice("defeat", "玩家#852", "玩家271")))).getObservedSelfKills());
+    }
+
+    @Test public void deltaSpectatorControlsOverrideOperatorTextAndClearUnconfirmedAliases() {
+        Frame active = delta(0, "玩家#512", false);
+        Frame watching = delta(1, "玩家#512", true, notice("defeat", "玩家#718", "玩家512"));
+        Frame returned = delta(2, "玩家#512", false, notice("defeat", "玩家#719", "玩家512"));
+        Frame later = delta(3, "玩家#512", false, notice("defeat", "玩家#720", "玩家512"));
+        for (Frame frame : Arrays.asList(active, watching, returned, later)) {
+            ((DeltaFrameDetection) frame.getDetection()).setOperatorHud(true);
+        }
+        HighlightEvidence result = new DeltaRemoteHighlightRules("登记名称").interpret(Arrays.asList(active, watching, returned, later));
+        assertEquals(0, result.getObservedSelfKills());
+        assertTrue(result.getEvents().stream().allMatch(e -> "spectated".equals(e.getActor())));
+
+        Frame settlement = delta(1.5, null, false);
+        ((DeltaFrameDetection) settlement.getDetection()).setResult("撤离失败");
+        HighlightEvidence next = new DeltaRemoteHighlightRules("登记名称").observe(
+                Arrays.asList(active, watching, settlement, returned, later), true);
+        assertEquals(1, next.getObservedSelfKills());
+    }
+
+    @Test public void deltaForeignHudAloneIsUnknownAndNpcDoesNotTriggerCombat() {
+        HighlightEvidence evidence = new DeltaRemoteHighlightRules("旧昵称").interpret(Arrays.asList(
+                delta(0, "玩家#321", false),
+                delta(1, "玩家#321", false, notice("defeat", "玩家#852", "玩家#321")),
+                delta(2, "玩家#321", false, notice("defeat", "巡逻士兵", null), notice("defeat", "守卫", null))));
+        assertEquals(1, evidence.getEvents().size());
+        assertTrue(evidence.getEvents().get(0).isWeak());
+    }
+
+    @Test public void deltaSingleFrameHealthErrorsCannotCreatePressureOrRecovery() {
+        HighlightEvidence evidence = new DeltaRemoteHighlightRules("本方甲").interpret(Arrays.asList(
+                deltaHealth(0, "本方甲", 100, 100), deltaHealth(1, "本方甲", 100, 400),
+                deltaHealth(2, "本方甲", 100, 100), deltaHealth(3, "本方甲", 10, 100), deltaHealth(4, "本方甲", 100, 100),
+                deltaHealth(5, "本方甲", 88, 100), deltaHealth(10, "本方甲", 8, 100), deltaHealth(11, "本方甲", 100, 168),
+                deltaHealth(13, "本方甲", 100, 100), deltaHealth(16, "本方甲", 12, 100), deltaHealth(17, "本方甲", 9, 100)));
+        assertEquals(1, evidence.getEvents().size());
+        assertEquals(16, evidence.getEvents().get(0).getFirstSeen(), 0);
+    }
+
     @Test public void unknownNoticeDoesNotSuppressConfirmedTargetOrDoubleCountItsFinish() {
         HighlightEvidence result = new DeltaRemoteHighlightRules("测试主播甲").interpret(Arrays.asList(
                 delta(0, "测试主播甲", false, notice("knockdown", "测试对手乙", null)),
@@ -88,7 +152,8 @@ public class RemoteGameRulesTest {
                 delta(2, "测试队友丙", false),
                 delta(3, "测试队友丙", false, notice("knockdown", "测试对手丁", "测试队友丙"))));
         assertEquals("unknown", result.getEvents().get(0).getActor());
-        assertEquals("spectated", result.getEvents().get(1).getActor());
+        assertEquals("unknown", result.getEvents().get(1).getActor());
+        assertFalse(result.getEvents().get(1).isEligibleSelf());
     }
 
     @Test public void deltaAdjacentButtonsAndPromotionCannotOverwriteTheHudPlayerAtBoxEdges() {
