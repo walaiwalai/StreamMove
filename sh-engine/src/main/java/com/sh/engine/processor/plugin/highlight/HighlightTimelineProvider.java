@@ -5,6 +5,7 @@ import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.GameFrameDetection;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONException;
 import com.alibaba.fastjson.JSONObject;
 import org.apache.commons.io.FileUtils;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +23,8 @@ import org.springframework.stereotype.Component;
 import javax.annotation.Resource;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -64,44 +67,61 @@ public class HighlightTimelineProvider {
         List<Frame> timeline = new ArrayList<>();
         for (File video : context.getSourceVideos()) {
             File cache = new File(context.getWorkDirectory(), video.getName() + ".ocr.json");
+            File partial = new File(context.getWorkDirectory(), video.getName() + ".ocr.partial");
+            long size = video.length();
+            long modified = video.lastModified();
+            File progress = new File(partial, CACHE_VERSION + "-" + game.name() + "-" + size + "-" + modified);
+            if (Files.isSymbolicLink(partial.toPath()) || Files.isSymbolicLink(progress.toPath())) {
+                throw new IOException("Unexpected link in OCR progress path: " + progress);
+            }
             JSONObject saved = cache.isFile() ? JSON.parseObject(FileUtils.readFileToString(cache, StandardCharsets.UTF_8)) : null;
             if (saved != null && saved.getIntValue("version") == CACHE_VERSION
-                    && game.name().equals(saved.getString("game")) && saved.getLongValue("size") == video.length()
-                    && saved.getLongValue("modified") == video.lastModified()) {
+                    && game.name().equals(saved.getString("game")) && saved.getLongValue("size") == size
+                    && saved.getLongValue("modified") == modified) {
                 for (Object row : saved.getJSONArray("frames")) {
                     JSONObject sample = (JSONObject) row;
                     timeline.add(new Frame(sample.getDoubleValue("pts"), video.getName(),
                             GameFrameDetection.parse(game, sample.getString("detection"))));
                 }
-                continue;
+            } else {
+                List<Frame> frames = recognizeFrames(video, detectDuration(video), game, progress);
+                if (video.length() != size || video.lastModified() != modified) {
+                    throw new IOException("Recording changed during OCR: " + video);
+                }
+                frames.sort(Comparator.comparingDouble(Frame::getPts));
+                JSONObject report = new JSONObject(true);
+                report.put("version", CACHE_VERSION);
+                report.put("game", game.name());
+                report.put("size", size);
+                report.put("modified", modified);
+                report.put("frames", frames.stream().map(HighlightTimelineProvider::sample).collect(Collectors.toList()));
+                FileStoreUtil.saveAtomically(cache, report);
+                timeline.addAll(frames);
             }
-            List<Frame> frames = recognizeFrames(video, detectDuration(video), game);
-            frames.sort(Comparator.comparingDouble(Frame::getPts));
-            JSONObject report = new JSONObject(true);
-            report.put("version", CACHE_VERSION);
-            report.put("game", game.name());
-            report.put("size", video.length());
-            report.put("modified", video.lastModified());
-            report.put("frames", frames.stream().map(frame -> {
-                JSONObject row = new JSONObject(true);
-                row.put("pts", frame.getPts());
-                row.put("detection", JSON.toJSONString(frame.getDetection(), SerializerFeature.WriteMapNullValue));
-                return row;
-            }).collect(Collectors.toList()));
-            FileStoreUtil.saveAtomically(cache, report);
-            timeline.addAll(frames);
+            FileUtils.deleteDirectory(partial);
         }
         return timeline;
     }
 
-    private List<Frame> recognizeFrames(File sourceVideo, double duration, HighlightGame game) {
+    /** 单帧进度与完整缓存共用同一行格式，保留游戏协议要求的空字段。 */
+    private static JSONObject sample(Frame frame) {
+        JSONObject row = new JSONObject(true);
+        row.put("pts", frame.getPts());
+        row.put("detection", JSON.toJSONString(frame.getDetection(), SerializerFeature.WriteMapNullValue));
+        return row;
+    }
+
+    private List<Frame> recognizeFrames(File sourceVideo, double duration, HighlightGame game, File progress) {
         BlockingQueue<InMemoryVideoFrame> frameQueue =
                 new ArrayBlockingQueue<>(FRAME_QUEUE_CAPACITY);
         Queue<Frame> recognized = new ConcurrentLinkedQueue<>();
         ThreadPoolExecutor executor = createOcrExecutor();
         List<Future<?>> workers = new ArrayList<>();
         for (int index = 0; index < OCR_WORKER_COUNT; index++) {
-            workers.add(executor.submit(() -> consumeFrames(sourceVideo, frameQueue, recognized, game)));
+            workers.add(executor.submit(() -> {
+                consumeFrames(sourceVideo, frameQueue, recognized, game, progress);
+                return null;
+            }));
         }
 
         try {
@@ -124,18 +144,43 @@ public class HighlightTimelineProvider {
         }
     }
 
+    /** 两个线程可能乱序完成，按本次实际抽出的 PTS 独立恢复，避免越过失败帧。 */
     private void consumeFrames(File sourceVideo,
                                BlockingQueue<InMemoryVideoFrame> frameQueue,
-                               Queue<Frame> recognized, HighlightGame game) {
+                               Queue<Frame> recognized, HighlightGame game, File progress) throws IOException {
         while (true) {
             InMemoryVideoFrame frame = takeFrame(sourceVideo, frameQueue);
             if (frame == END_OF_STREAM) {
                 return;
             }
-            // 整帧 JPEG 逐张交付，避免多张大图在弱网下阻塞同一次 Redis 提交。
+            double pts = frame.getTimestampSeconds();
+            File checkpoint = new File(progress, pts + ".json");
+            GameFrameDetection saved = readCheckpoint(checkpoint, pts, game);
+            if (saved != null) {
+                recognized.add(new Frame(pts, sourceVideo.getName(), saved));
+                continue;
+            }
             GameFrameDetection detection = ocrClient.detectFrames(game, Collections.singletonList(frame.getJpegData())).get(0);
-            recognized.add(new Frame(frame.getTimestampSeconds(), sourceVideo.getName(), detection));
+            Frame result = new Frame(pts, sourceVideo.getName(), detection);
+            FileStoreUtil.saveAtomically(checkpoint, sample(result));
+            recognized.add(result);
         }
+    }
+
+    /** 缺失或损坏的单帧只重识别该帧，磁盘读写失败仍向上抛出。 */
+    private GameFrameDetection readCheckpoint(File checkpoint, double pts, HighlightGame game) throws IOException {
+        if (!Files.isRegularFile(checkpoint.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try {
+            JSONObject row = JSON.parseObject(FileUtils.readFileToString(checkpoint, StandardCharsets.UTF_8));
+            if (row != null && Double.valueOf(pts).equals(row.getDouble("pts"))) {
+                return GameFrameDetection.parse(game, row.getString("detection"));
+            }
+        } catch (JSONException | IllegalArgumentException error) {
+            log.warn("Invalid OCR checkpoint, retrying frame: {}", checkpoint, error);
+        }
+        return null;
     }
 
     private ThreadPoolExecutor createOcrExecutor() {
