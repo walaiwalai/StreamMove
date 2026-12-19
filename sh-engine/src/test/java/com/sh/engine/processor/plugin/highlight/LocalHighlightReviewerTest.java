@@ -95,7 +95,7 @@ public class LocalHighlightReviewerTest {
         when(llm.chat(anyList())).thenAnswer(call -> {
             List<Content> blocks = call.getArgument(0);
             String text = ((TextContent)blocks.get(0)).text();
-            if (!text.startsWith("只根据完整原始转写")) { return answer(blocks, false); }
+            if (!text.contains("contrastKind:")) { return answer(blocks, false); }
             boolean background = blocks.stream().anyMatch(block -> block instanceof ImageContent);
             String setup = background ? "line-001" : "line-002", payoff = background ? "line-003" : "line-004";
             return response("{\"reviews\":[{\"keep\":true,\"outcome\":\"highlight\",\"score\":8,"
@@ -115,6 +115,67 @@ public class LocalHighlightReviewerTest {
         assertTrue(request.getJSONObject("inputIndex").size() <= 4);
         assertEquals(first.size(), reviewer.review(input, work, rules, context()).size());
         verify(llm, times(3)).chat(anyList());
+    }
+
+    @Test public void verifiedReversalBeatsTheSameExchangeWithTheGameCutOutAndSurvivesResume() throws Exception {
+        when(rules.interpret(anyList())).thenReturn(evidence(10));
+        when(asr.transcribeSegment(any(), anyInt(), anyInt())).thenReturn(Arrays.asList(
+                AsrSegment.builder().startTime(3).endTime(5).text("这回合我只负责看热闹").build(),
+                AsrSegment.builder().startTime(18).endTime(21).text("怎么看着看着我拿了两个人头").build()));
+        when(llm.chat(anyList())).thenAnswer(call -> {
+            List<Content> blocks = call.getArgument(0);
+            String prompt = ((TextContent) blocks.get(0)).text();
+            if (!prompt.contains("contrastKind:")) { return jointDialogue(blocks, prompt); }
+            String bridge = "";
+            if (blocks.size() > 1) {
+                assertTrue(prompt.contains("frame-00002"));
+                bridge = ",gameFrameId:'frame-00002'";
+            }
+            JSONObject batch = JSON.parseObject("{reviews:[{outcome:'highlight',score:8,contrastKind:'ROLE_REVERSAL',"
+                    + "speechEvidenceIds:['line-001','line-002'],setupId:'line-001',payoffId:'line-002'" + bridge + "}]}");
+            return response(batch.toJSONString());
+        });
+        InputMapping input = mapping("reversal.mp4");
+        for (int run = 0; run < 2; run++) {
+            List<HighlightClipReview> reviews = reviewer.review(input, work, rules, context());
+            assertEquals(2, reviews.stream().filter(HighlightClipReview::isAccepted).count());
+            HighlightClipReview shortCut = reviews.stream().filter(row -> row.getOutputIntervals().size() == 2).findFirst().get();
+            assertEquals(0, shortCut.outputEvidence().getObservedSelfKills());
+            HighlightClipReview selected = reviewer.select(reviews, work, policy(), context()).get(0);
+            assertTrue(selected.isDialogueDriven());
+            assertEquals("frame-00002", selected.getDecision().getAction().getComicBasis().getGameFrameId());
+            assertEquals(10, selected.getInputIndex().get("frame-00002").getPts(), 0);
+            assertEquals(1, selected.getOutputIntervals().size());
+            assertEquals(2, selected.getStart(), 0);
+            assertEquals(22, selected.getEnd(), 0);
+            assertEquals(2, selected.outputEvidence().getObservedSelfKills());
+            HighlightReviewPolicy limited = policy();
+            limited.setMaxTotalSeconds(19);
+            assertTrue(reviewer.select(reviews, work, limited, context()).isEmpty());
+            HighlightClipReview otherSource = new HighlightClipReview(new File("other.mp4"), shortCut.getDecision(),
+                    shortCut.getEvidence(), shortCut.getInputIndex(), shortCut.getActionDirectory());
+            assertEquals(Collections.singletonList(otherSource),
+                    reviewer.select(Arrays.asList(selected, otherSource), work, limited, context()));
+        }
+        verify(llm, times(3)).chat(anyList());
+    }
+
+    /** 综合审片引用同一对原句，沿用该入口的原始语音编号。 */
+    private JSONObject jointDialogue(List<Content> blocks, String prompt) {
+        JSONObject joint = JSON.parseObject(answer(blocks, true).getString("finalResponse"));
+        JSONArray lines = JSON.parseObject(prompt.substring(prompt.indexOf("结构化证据：") + "结构化证据：".length()))
+                .getJSONArray("speechEvidence");
+        String setup = lines.getJSONObject(0).getString("id"), payoff = lines.getJSONObject(1).getString("id");
+        joint.put("kind", "COMIC_MOMENT");
+        JSONObject action = joint.getJSONObject("action");
+        action.put("type", "DIALOGUE_PAYOFF");
+        action.put("speechEvidenceIds", Arrays.asList(setup, payoff));
+        ComicBasis basis = new ComicBasis();
+        basis.setRelation(ComicRelation.DIALOGUE_EXCHANGE);
+        basis.setSetupId(setup);
+        basis.setPayoffId(payoff);
+        action.put("comicBasis", basis);
+        return response(joint.toJSONString());
     }
 
     @Before public void setup() throws Exception {
@@ -325,7 +386,7 @@ public class LocalHighlightReviewerTest {
 
     private JSONObject answer(List<Content> blocks, boolean keep) {
         for (Content block : blocks) {
-            if (block instanceof TextContent && ((TextContent) block).text().startsWith("只根据完整原始转写")) {
+            if (block instanceof TextContent && ((TextContent) block).text().contains("contrastKind:")) {
                 return response("{\"reviews\":[{\"keep\":false,\"outcome\":\"not_highlight\",\"score\":3}]}");
             }
             if (block instanceof TextContent && ((TextContent) block).text().contains("\"contextEnd\":100.0")) { keep = false; }

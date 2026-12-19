@@ -2,7 +2,7 @@ package com.sh.engine.processor.uploader;
 
 import com.microsoft.playwright.Page;
 import com.sh.config.model.storage.FileStatusModel;
-import com.sh.engine.model.ffmpeg.ScreenshotCmd;
+import com.sh.engine.model.ffmpeg.MediaCmd;
 import com.sh.engine.model.video.RemoteSeverVideo;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,7 +18,6 @@ import cn.hutool.core.io.FileUtil;
  * @Date 2024 09 28 22 26
  **/
 public abstract class Uploader {
-    private static final int COVER_TIMEOUT_SECONDS = 120;
     private static final String COVER_SCALE = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
     @Value("${sh.account-save.path}")
@@ -49,13 +48,15 @@ public abstract class Uploader {
     public abstract boolean upload(UploadRequest request) throws Exception;
 
     /** 单视频平台从交付文件提取封面，各平台保留独立目录以免并发覆盖。 */
-    protected File extractFirstFrameCover(String recordPath, File video) throws IOException {
+    protected File extractFirstFrameCover(String recordPath, File video) throws IOException, InterruptedException {
         File directory = new File(recordPath, getType() + "-cover");
         Files.createDirectories(directory.toPath());
-        ScreenshotCmd screenshot = new ScreenshotCmd(video, directory, 0, 1, COVER_SCALE, 1, 1, true);
-        screenshot.execute(COVER_TIMEOUT_SECONDS);
         File cover = new File(directory, FileUtil.getPrefix(video) + "#1.jpg");
-        if (!screenshot.isNormalExit() || !cover.isFile() || cover.length() == 0) {
+        Files.deleteIfExists(cover.toPath());
+        MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", video.getAbsolutePath(),
+                "-vf", COVER_SCALE + ",format=yuv420p", "-frames:v", "1", "-q:v", "5",
+                "-update", "1", cover.getAbsolutePath());
+        if (!cover.isFile() || cover.length() == 0) {
             throw new IOException("Cannot extract publication cover, video: " + video);
         }
         return cover;

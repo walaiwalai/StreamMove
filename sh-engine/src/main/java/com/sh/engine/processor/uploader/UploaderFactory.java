@@ -116,23 +116,26 @@ public class UploaderFactory {
         return metadata;
     }
 
+    /** BUSY 表示尚未尝试，不触发失败通知或保留期计时。 */
+    public enum PublicationResult { SUCCESS, FAILED, BUSY }
+
     /** 单平台交付边界。许可忙时留待下一轮，平台故障不能中断其他目标。 */
-    public static boolean publish(String platform, UploadRequest request) {
+    public static PublicationResult publish(String platform, UploadRequest request) {
         Uploader uploader = getUploader(platform);
         Semaphore permit = getUploaderSemaphore(platform);
         if (uploader == null || permit == null) {
             throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Uploader unavailable: " + platform);
         }
-        if (!permit.tryAcquire()) { return false; }
+        if (!permit.tryAcquire()) { return PublicationResult.BUSY; }
         String path = request.getRecordPath();
         try {
             FileStatusModel status = FileStatusModel.loadFromFile(path);
-            if (status.isFinishPost(platform)) { return true; }
+            if (status.isFinishPost(platform)) { return PublicationResult.SUCCESS; }
             boolean success = performUpload(uploader, request);
             FileStatusModel latest = FileStatusModel.loadFromFile(path);
             if (success) { latest.finishPost(platform); } else { latest.failPost(platform); }
             latest.writeSelfToFile(path);
-            return success;
+            return success ? PublicationResult.SUCCESS : PublicationResult.FAILED;
         } finally {
             permit.release();
         }
@@ -142,7 +145,11 @@ public class UploaderFactory {
     private static boolean performUpload(Uploader uploader, UploadRequest request) {
         try {
             try { uploader.preProcess(request.getRecordPath()); }
-            catch (RuntimeException error) { log.error("Upload preprocessing failed, platform: {}", uploader.getType(), error); }
+            catch (RuntimeException error) {
+                if (Thread.currentThread().isInterrupted()) { throw error; }
+                log.error("Upload preprocessing failed, platform: {}", uploader.getType(), error);
+            }
+            if (Thread.currentThread().isInterrupted()) { throw new InterruptedException("Upload cancelled"); }
             return uploader.upload(request);
         } catch (Exception error) {
             if (error instanceof InterruptedException || Thread.currentThread().isInterrupted()) {

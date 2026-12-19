@@ -99,6 +99,28 @@ public class HighlightEditPlannerTest {
         verify(model, times(2)).request(anyList(), anyMap(), any(), anyString(), anyString());
     }
 
+    @Test public void combatPaddingCannotBringBackSpectatorFramesOrAbortTheBatch() throws Exception {
+        Map<String, ImageEvidence> images = new LinkedHashMap<>(source.getInputIndex());
+        ImageEvidence first = images.get("start");
+        images.put("start", new ImageEvidence(9, first.getImage(), first.getSha256()));
+        HighlightEvidence evidence = new HighlightEvidence(source.getEvidence().getEvents(),
+                Arrays.asList(new BlockedInterval(0, 9), new BlockedInterval(25, 29)),
+                Arrays.asList(new LifeObservation(10, 100, 100, null, LifeState.ALIVE),
+                        new LifeObservation(12, 30, 100, null, LifeState.ALIVE)));
+        evidence.attachMedia(40, source.getSource().getName(), Collections.emptyList(), Collections.emptyList());
+        HighlightClipReview combat = new HighlightClipReview(source.getSource(), source.getDecision(), evidence, images, "action-001");
+        assertTrue(combat.isAccepted());
+        when(model.request(anyList(), anyMap(), any(), anyString(), anyString())).thenReturn(
+                JSON.parseObject("{removeGapIds:['gap-1']}"));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HighlightClipReview edited = planner.refine(combat, work, context());
+            assertEquals(9, edited.getStart(), 0);
+            assertEquals(25, edited.getEnd(), 0);
+            assertEquals(2, edited.getOutputIntervals().size());
+        }
+        verify(model).request(anyList(), anyMap(), any(), anyString(), anyString());
+    }
+
     private HighlightContentContext context() { return new HighlightContentContext(HighlightGame.LOL, "creator"); }
     private void set(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);

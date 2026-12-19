@@ -123,7 +123,10 @@ public class HighlightTaskHandlerTest {
 
     @Test public void lostDescriptorBeforeEditingCannotRestartIntake() throws Exception {
         assertNull(handler.prepare(job).getOutcome());
-        Files.delete(directory().resolve(TaskLocalFiles.INPUT));
+        Path descriptor = directory().resolve(TaskLocalFiles.INPUT);
+        Files.move(descriptor, descriptor.resolveSibling("input.pending.json"));
+        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
+        Files.delete(descriptor.resolveSibling("input.pending.json"));
         assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
         verify(queue, times(1)).confirmTakeover(any());
         verify(downloader, times(1)).download(any(), any());
@@ -393,6 +396,8 @@ public class HighlightTaskHandlerTest {
             Files.setLastModifiedTime(directory().resolve(TaskLocalFiles.INPUT),
                     FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(49)));
             assertEquals(HighlightReceipt.Outcome.PUBLISHED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+            // 末个平台成功落盘后，若终态回执写入中断，重启仍应报告已发布。
+            assertEquals(HighlightReceipt.Outcome.PUBLISHED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
             verify(first, times(2)).upload(any());
             verify(second).upload(any());
             verify(downloader).download(any(), any());
@@ -412,13 +417,18 @@ public class HighlightTaskHandlerTest {
     }
 
     @Test public void brokenProgressCannotKeepCompletedMediaPendingForever() throws Exception {
+        job.getPublication().setPlatforms(Collections.singletonList("WECHAT_VIDEO_WEB"));
         handler.prepare(job);
         Files.write(directory().resolve("highlight.mp4"), new byte[]{1});
-        Files.write(directory().resolve("fileStatus.json"), new byte[]{'{'});
         Files.setLastModifiedTime(directory().resolve(TaskLocalFiles.INPUT),
                 FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        assertEquals(1, Files.size(directory().resolve("fileStatus.json")));
+        Path progress = directory().resolve("fileStatus.json");
+        for (String invalid : Arrays.asList("{", "{\"finishedPlatforms\":null}")) {
+            byte[] bytes = invalid.getBytes(StandardCharsets.UTF_8);
+            Files.write(progress, bytes);
+            assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+            assertArrayEquals(bytes, Files.readAllBytes(progress));
+        }
         verifyZeroInteractions(reviewer, merger);
     }
 

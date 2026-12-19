@@ -57,14 +57,18 @@ public class OcrService {
         }
         String response = postImage("/ocrDet", image, fileName);
         JSONArray detections = JSON.parseArray(response);
+        if (detections == null) { throw new IllegalStateException("Missing OCR detections"); }
         List<OcrTextDetection> result = new ArrayList<>();
-        if (detections != null) {
-            for (Object value : detections) {
-                JSONObject detection = (JSONObject) value;
-                JSONArray boxes = detection.getJSONArray("boxes");
-                result.add(new OcrTextDetection(detection.getString("text"), detection.getFloatValue("score"),
-                        boxes == null ? Collections.emptyList() : boxes.toJavaList(Integer.class)));
+        for (Object value : detections) {
+            if (!(value instanceof JSONObject)) { throw new IllegalStateException("Invalid OCR detection"); }
+            JSONObject detection = (JSONObject) value;
+            if (!(detection.get("text") instanceof String) || !(detection.get("score") instanceof Number)
+                    || !Float.isFinite(detection.getFloatValue("score"))) {
+                throw new IllegalStateException("Invalid OCR text or score");
             }
+            JSONArray boxes = detection.getJSONArray("boxes");
+            result.add(new OcrTextDetection(detection.getString("text"), detection.getFloatValue("score"),
+                    boxes == null ? Collections.emptyList() : boxes.toJavaList(Integer.class)));
         }
         return result;
     }
@@ -79,6 +83,9 @@ public class OcrService {
             return computeTasks.detectFrames(game, images);
         }
         String endpoint = "/game/" + game.name().toLowerCase(Locale.ROOT) + "/detect";
+        if (game == HighlightGame.LOL) {
+            endpoint += "?detectHealthBars=true";
+        }
         List<GameFrameDetection> detections = new ArrayList<>(images.size());
         for (byte[] image : images) {
             if (Thread.currentThread().isInterrupted()) {

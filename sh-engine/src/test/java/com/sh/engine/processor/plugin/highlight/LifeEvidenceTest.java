@@ -41,7 +41,7 @@ public class LifeEvidenceTest {
 
     @Test public void spectatingAndZeroHealthCannotConfirmDefusing() {
         Frame watched = objective(1, "self");
-        watched.getDetection().setSpectating(true);
+        ((ValorantFrameDetection) watched.getDetection()).setSpectating(true);
         Frame zero = objective(0, "self");
         zero.getDetection().setHealth(0);
         assertNull(valorant.interpret(Collections.singletonList(watched)).minimumHealth(0, 2));
@@ -91,7 +91,7 @@ public class LifeEvidenceTest {
 
     @Test public void lostPerspectiveDownedAndSettlementDoNotInheritLife() {
         Frame watched = combat(1, "甲方玩家");
-        watched.getDetection().setSpectating(true);
+        ((DeltaFrameDetection) watched.getDetection()).setSpectating(true);
         Frame down = combat(1, "甲方玩家");
         ((DeltaFrameDetection) down.getDetection()).setDowned(true);
         Frame result = combat(1, null);
@@ -153,17 +153,16 @@ public class LifeEvidenceTest {
         assertFalse(result.getEvents().stream().anyMatch(event -> "获胜".equals(event.getText())));
     }
 
-    @Test public void spectatorGapCannotEraseKnownLolDeathTimer() {
+    @Test public void missingHudCannotEraseKnownLolDeathTimer() {
         LolFrameDetection dead = new LolFrameDetection();
         dead.setDead(true);
         dead.setRespawnSeconds(12);
-        LolFrameDetection watched = new LolFrameDetection();
-        watched.setSpectating(true);
+        LolFrameDetection missing = new LolFrameDetection();
         LolFrameDetection hp = new LolFrameDetection();
         hp.setHealth(25);
         hp.setMaxHealth(500);
         HighlightEvidence evidence = new LolRemoteHighlightRules().interpret(Arrays.asList(
-                new Frame(0, "start", dead), new Frame(1, "away", watched),
+                new Frame(0, "start", dead), new Frame(1, "gap", missing),
                 new Frame(2, "return", hp), new Frame(13, "later", hp)));
         assertEquals("dead", evidence.lifeStateAt(2));
         assertEquals("alive", evidence.lifeStateAt(13));

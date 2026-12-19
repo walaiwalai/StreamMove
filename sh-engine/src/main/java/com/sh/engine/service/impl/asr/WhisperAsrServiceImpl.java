@@ -4,7 +4,6 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.engine.model.asr.AsrSegment;
-import com.sh.engine.model.ffmpeg.AudioExtractCmd;
 import com.sh.config.utils.EnvUtil;
 import com.sh.engine.task.ComputeTasks;
 import com.sh.engine.task.TaskType;
@@ -16,7 +15,6 @@ import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
@@ -36,32 +34,6 @@ public class WhisperAsrServiceImpl implements AsrService {
     private final OkHttpClient client = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
             .callTimeout(240, TimeUnit.SECONDS).build();
-
-    @Override
-    public List<AsrSegment> transcribeSegment(File video, int start, int end) {
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.transcribeSegment(video, start, end);
-        }
-        if (start < 0 || end <= start || url.trim().isEmpty()) {
-            throw new IllegalArgumentException("Invalid Whisper interval or service URL");
-        }
-        File audio = null;
-        try {
-            audio = Files.createTempFile("highlight-asr-", ".wav").toFile();
-            AudioExtractCmd command = new AudioExtractCmd(video, audio, start, end - start);
-            command.execute(120);
-            if (!command.isSuccess()) {
-                throw new IllegalStateException("Candidate audio extraction failed");
-            }
-            return transcribeAudio(audio, start);
-        } catch (Exception error) {
-            throw new IllegalStateException("Whisper candidate transcription failed", error);
-        } finally {
-            if (audio != null) {
-                audio.delete();
-            }
-        }
-    }
 
     @Override
     public List<AsrSegment> transcribeAudio(File audio, int offsetSeconds) {
@@ -103,16 +75,29 @@ public class WhisperAsrServiceImpl implements AsrService {
 
     static List<AsrSegment> parse(String response, int offset) {
         JSONObject json = JSON.parseObject(response);
-        JSONArray segments = json.getJSONArray("segments");
-        if (segments == null) {
+        JSONArray segments = json == null ? null : json.getJSONArray("segments");
+        if (segments == null || segments.isEmpty() && json.get("text") != null
+                && !json.getString("text").trim().isEmpty()) {
             throw new IllegalStateException("Whisper response is missing timestamped segments");
         }
         List<AsrSegment> result = new ArrayList<>();
         for (int i = 0; i < segments.size(); i++) {
             JSONObject segment = segments.getJSONObject(i);
+            if (segment == null || !(segment.get("start") instanceof Number) || !(segment.get("end") instanceof Number)) {
+                throw new IllegalStateException("Missing Whisper segment timestamps at index " + i);
+            }
+            double start = segment.getDoubleValue("start");
+            double end = segment.getDoubleValue("end");
+            if (!Double.isFinite(start) || !Double.isFinite(end)
+                    || start < 0 || end <= start || end > Integer.MAX_VALUE - offset) {
+                throw new IllegalStateException("Invalid Whisper segment timestamps at index " + i);
+            }
+            if (!(segment.get("text") instanceof String)) {
+                throw new IllegalStateException("Invalid Whisper segment text at index " + i);
+            }
             result.add(AsrSegment.builder()
-                    .startTime(offset + (int) Math.floor(segment.getDoubleValue("start")))
-                    .endTime(offset + (int) Math.ceil(segment.getDoubleValue("end")))
+                    .startTime(offset + (int) Math.floor(start))
+                    .endTime(offset + (int) Math.ceil(end))
                     .text(segment.getString("text"))
                     .emotion(segment.getString("emotion"))
                     .event(segment.getString("event")).build());

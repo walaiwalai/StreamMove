@@ -7,7 +7,6 @@ import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.utils.PictureFileUtil;
 import com.sh.engine.model.ffmpeg.MediaCmd;
-import com.sh.engine.model.ffmpeg.Ts2Mp4ProcessCmd;
 import com.sh.engine.model.ffmpeg.VideoSizeDetectCmd;
 import com.sh.engine.model.highlight.VideoInterval;
 import com.sh.engine.model.highlight.core.HighlightMask;
@@ -37,6 +36,7 @@ import java.util.Locale;
 @Component
 @Slf4j
 public class VideoMergeServiceImpl implements VideoMergeService {
+    private static final long REMUX_TIMEOUT_SECONDS = 2 * 3600L;
     private static final long MERGE_TIMEOUT_SECONDS = 3 * 3600L;
     private static final int COVER_DELAY_MILLIS = COVER_SECONDS * 1000;
     private static final int VERTICAL_OUTPUT_WIDTH = 1080;
@@ -347,10 +347,23 @@ public class VideoMergeServiceImpl implements VideoMergeService {
 
     @Override
     public boolean ts2Mp4(File fromVideo) {
-        File toMp4File = new File(fromVideo.getParent(), FileNameUtil.getPrefix(fromVideo) + ".mp4");
-        Ts2Mp4ProcessCmd ts2Mp4ProcessCmd = new Ts2Mp4ProcessCmd(fromVideo, toMp4File);
-        ts2Mp4ProcessCmd.execute(2 * 3600L);
-        return true;
+        File target = new File(fromVideo.getParent(), FileNameUtil.getPrefix(fromVideo) + ".mp4");
+        File pending = null;
+        try {
+            // 中断或超时不能留下会被下一轮当成已完成录像的 MP4。
+            pending = File.createTempFile("remux-", ".pending", target.getAbsoluteFile().getParentFile());
+            MediaCmd command = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-v", "error",
+                    "-threads", "2", "-i", fromVideo.getAbsolutePath(), "-c", "copy", "-movflags", "faststart",
+                    "-f", "mp4", pending.getAbsolutePath()));
+            command.execute(REMUX_TIMEOUT_SECONDS);
+            if (!command.isNormalExit() || pending.length() == 0) { return false; }
+            Files.move(pending.toPath(), target.toPath());
+            return true;
+        } catch (IOException error) {
+            throw new StreamerRecordException(ErrorEnum.CMD_EXECUTE_ERROR, "Cannot save remuxed recording", error);
+        } finally {
+            FileUtils.deleteQuietly(pending);
+        }
     }
 
     /** 同一拼接流程按来源选择音频复制或编码，媒体路径按 ffconcat 语法转义。 */

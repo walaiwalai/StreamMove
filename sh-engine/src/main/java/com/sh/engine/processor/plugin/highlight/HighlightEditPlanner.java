@@ -29,7 +29,8 @@ public class HighlightEditPlanner {
         if (!clip.isAccepted() || clip.isDialogueDriven()) { return clip; }
         List<VideoInterval> required = new ArrayList<>(HighlightEditPlan.requiredIntervals(clip));
         required.sort(Comparator.comparingDouble(VideoInterval::getSecondFromVideoStart));
-        double from = Math.max(clip.getEvidence().getContextStart(), required.get(0).getSecondFromVideoStart() - 1);
+        VideoInterval bounds = HighlightEditPlan.editingBounds(clip);
+        double from = Math.max(bounds.getSecondFromVideoStart(), required.get(0).getSecondFromVideoStart() - 1);
         double to = from;
         Map<String, VideoInterval> gaps = new LinkedHashMap<>();
         for (VideoInterval range : required) {
@@ -39,7 +40,7 @@ public class HighlightEditPlanner {
             }
             to = Math.max(to, range.getSecondToVideoEnd() + 1);
         }
-        to = Math.min(clip.getEvidence().getContextEnd(), to);
+        to = Math.min(bounds.getSecondToVideoEnd(), to);
         if (gaps.isEmpty()) {
             return HighlightEditPlan.complete(clip, Collections.singletonList(new VideoInterval(clip.getSource(), from, to)));
         }

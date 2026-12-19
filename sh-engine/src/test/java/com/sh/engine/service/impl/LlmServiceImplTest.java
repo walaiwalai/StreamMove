@@ -170,6 +170,19 @@ public class LlmServiceImplTest {
         assertEquals(3, server.getRequestCount());
     }
 
+    @Test public void ordinaryTextRejectsIncompleteRepliesEvenWithParseableJson() {
+        for (String reason : new String[]{"length", "content_filter", "tool_calls", "stop"}) {
+            server.enqueue(reply(reason, "stop".equals(reason) ? " " : "{\"ok\":true}"));
+            try {
+                service.chat("ordinary text request", JSONObject.class);
+                fail("Incomplete ordinary reply accepted " + reason);
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("complete text reply"));
+            }
+        }
+        assertEquals(4, server.getRequestCount());
+    }
+
     @Test public void emptyReplyIsNotACompletedReview() throws Exception {
         server.enqueue(reply("stop", " "));
         expectMultimodalFailure();
@@ -200,7 +213,8 @@ public class LlmServiceImplTest {
             return Response.from(AiMessage.from("{\"ok\":true}"),
                     null, FinishReason.STOP);
         });
-        Mockito.when(text.generate(ArgumentMatchers.anyString())).thenReturn("{\"ok\":true}");
+        Mockito.when(text.generate(ArgumentMatchers.anyList())).thenReturn(
+                Response.from(AiMessage.from("{\"ok\":true}"), null, FinishReason.STOP));
         Field model = LlmServiceImpl.class.getDeclaredField("multimodalModel");
         model.setAccessible(true); model.set(service, vision);
         model = LlmServiceImpl.class.getDeclaredField("chatModel"); model.setAccessible(true); model.set(service, text);

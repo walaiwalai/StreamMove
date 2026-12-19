@@ -2,6 +2,7 @@ package com.sh.engine.processor.plugin.highlight;
 
 import java.util.stream.Collectors;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
+import com.sh.engine.model.highlight.core.HighlightEvidence.Combat;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Event;
 import com.sh.engine.processor.plugin.highlight.analysis.DanmakuCandidateRecall.Peak;
 import com.sh.config.utils.DateUtil;
@@ -147,38 +148,55 @@ public class CandidateRecallPlanner {
             double b = current.getFirstSeen();
             if (right + 1 < changes.size() && changes.get(right + 1).getFirstSeen() == b) { continue; }
             while (b - changes.get(left).getFirstSeen() > 24 || changes.get(left).getSegment() != current.getSegment()) { left++; }
-            double a = changes.get(left).getFirstSeen();
-            List<Event> recent = changes.subList(left, right + 1);
-            int game = gameScore(recent);
-            Peak peak = peaks.stream().filter(row -> row.getSecond() >= a - 5 && row.getSecond() <= b + 25)
-                    .max(Comparator.comparingInt(Peak::getScore)).orElse(null);
-            int chat = peak == null ? 0 : peak.getScore();
-            if (game == 0 || game + chat < MIN_SCORE) { continue; }
-            double from = Math.max(start, a - LEAD_SECONDS);
-            double to = b + GAME_TAIL_SECONDS;
-            if (chat >= 12) {
-                double initialEnd = Math.max(to, peak.getSecond() + REACTION_TAIL_SECONDS);
-                to = peaks.stream().filter(later -> later.getScore() >= DanmakuCandidateRecall.STRONG_REACTION
-                                && later.getSecond() > initialEnd && later.getSecond() <= initialEnd + 40
-                                && later.getSecond() + REACTION_TAIL_SECONDS <= from + MAX_WINDOW_SECONDS)
-                        .mapToDouble(later -> later.getSecond() + REACTION_TAIL_SECONDS).findFirst().orElse(initialEnd);
-            }
-            Window window = new Window(from, Math.min(end, to), game + chat, current.getKind());
-            window.anchor = b;
-            window.segmentStart = start;
-            window.gameScore = game;
-            for (Event event : recent) { window.events.add(event.getFirstSeen()); }
-            if (chat >= 12) { window.reactions.add(Math.min(end, peak.getSecond())); }
-            windows.add(window);
+            addGameWindow(windows, changes.subList(left, right + 1), peaks, start, end);
+        }
+        // 先看完整的游戏候选，避免给已经覆盖的阵亡重复加分。纯弹幕窗口可能缺少事前铺垫。
+        for (Event event : events) {
+            if (!"self_kda_death_gain".equals(event.getKind()) || !"self".equals(event.getActor())
+                    || event.isChange() || event.getDeltaDeaths() == null || event.getDeltaDeaths() <= 0) { continue; }
+            double at = event.getFirstSeen();
+            if (windows.stream().anyMatch(row -> row.gameScore > 0 && row.start <= at && at < row.end)) { continue; }
+            addGameWindow(windows, Collections.singletonList(event), peaks, start, end);
         }
         return windows;
+    }
+
+    /** 常规交手与补选的单独阵亡共用窗口和延伸规则，后者只接受阵亡后的强反应。 */
+    private static void addGameWindow(List<Window> windows, List<Event> recent, List<Peak> peaks, double start, double end) {
+        Event current = recent.get(recent.size() - 1);
+        double a = recent.get(0).getFirstSeen(), b = current.getFirstSeen();
+        boolean deathOnly = !current.isChange();
+        double reactionStart = deathOnly ? b : a - 5;
+        Peak peak = peaks.stream().filter(row -> row.getSecond() >= reactionStart && row.getSecond() <= b + 25)
+                .max(Comparator.comparingInt(Peak::getScore)).orElse(null);
+        int chat = peak == null ? 0 : peak.getScore();
+        if (deathOnly && chat < DanmakuCandidateRecall.STRONG_REACTION) { return; }
+        int game = deathOnly ? OUTCOME_POINTS : gameScore(recent);
+        if (game == 0 || game + chat < MIN_SCORE) { return; }
+        double from = Math.max(start, a - LEAD_SECONDS);
+        double to = b + GAME_TAIL_SECONDS;
+        if (chat >= 12) {
+            double initialEnd = Math.max(to, peak.getSecond() + REACTION_TAIL_SECONDS);
+            to = peaks.stream().filter(later -> later.getScore() >= DanmakuCandidateRecall.STRONG_REACTION
+                            && later.getSecond() > initialEnd && later.getSecond() <= initialEnd + 40
+                            && later.getSecond() + REACTION_TAIL_SECONDS <= from + MAX_WINDOW_SECONDS)
+                    .mapToDouble(later -> later.getSecond() + REACTION_TAIL_SECONDS).findFirst().orElse(initialEnd);
+        }
+        Window window = new Window(from, Math.min(end, to), game + chat, current.getKind());
+        window.anchor = b;
+        window.segmentStart = start;
+        window.gameScore = game;
+        for (Event event : recent) { window.events.add(event.getFirstSeen()); }
+        if (chat >= 12) { window.reactions.add(Math.min(end, peak.getSecond())); }
+        windows.add(window);
     }
 
     /** 战果和弱提示只取较强一项，辅助、压力、结果在同窗各计一次。 */
     static int gameScore(List<Event> changes) {
         int kills = 0, weak = 0;
         double firstWeak = Double.NaN;
-        boolean assist = false, pressure = false, outcome = false;
+        boolean assist = false, escape = false, outcome = false;
+        int pressure = 0, bonus = 0, penalty = 0;
         for (Event event : changes) {
             kills += event.getTargets();
             if (event.isWeak()) {
@@ -186,11 +204,23 @@ public class CandidateRecallPlanner {
                 weak = event.getFirstSeen() - firstWeak >= 4 ? 24 : 14;
             }
             assist |= event.isEligibleSelf() && event.getDeltaAssists() != null && event.getDeltaAssists() > 0;
-            pressure |= event.isPressure();
+            if (event.isPressure()) { pressure = Math.max(pressure, 12); }
+            Combat fight = event.getCombat();
+            if (fight != null && fight.isEscape()) {
+                escape = true;
+                continue;
+            }
             outcome |= event.isOutcome();
+            if (fight != null) {
+                pressure = Math.max(pressure, fight.getPressurePoints());
+                bonus = Math.max(bonus, fight.getAdjustment());
+                penalty = Math.min(penalty, fight.getAdjustment());
+            }
         }
         int base = Math.max(KILL_POINTS[Math.min(kills, 4)], weak);
-        return Math.min(60, base + (assist ? 6 : 0) + (pressure ? 12 : 0) + (outcome ? OUTCOME_POINTS : 0));
+        int adjustment = kills == 1 && bonus == 0 ? penalty : bonus;
+        int score = base + (assist ? 6 : 0) + pressure + (outcome ? OUTCOME_POINTS : 0) + adjustment;
+        return Math.min(60, Math.max(escape ? MIN_SCORE : 0, score));
     }
 
     /** 先算合并后的净成本，超出任一限制则整条放弃，不改变已经入选的素材。 */

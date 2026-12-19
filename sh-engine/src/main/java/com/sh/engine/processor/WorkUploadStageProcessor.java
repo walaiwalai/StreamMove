@@ -18,6 +18,7 @@ import com.sh.config.configuration.DriverMode;
 import java.io.File;
 import java.util.*;
 import com.sh.engine.processor.uploader.UploaderFactory;
+import com.sh.engine.processor.uploader.UploaderFactory.PublicationResult;
 import com.sh.message.service.MsgSendService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
@@ -59,30 +60,34 @@ public class WorkUploadStageProcessor extends AbstractStageProcessor {
     /** 上传阶段只消费明确文件及参数，逐平台恢复原发布进度。 */
     private void uploadRecording(String path, String platform, List<File> videos, StreamerConfig config) {
         Uploader uploader = UploaderFactory.getUploader(platform);
-        FileStatusModel before = FileStatusModel.loadFromFile(path);
-        if (uploader == null || before == null || before.isFinishPost(platform)) { return; }
-        if (UploadPlatformEnum.isHighlightOnly(platform)) {
-            videos = videos.stream().filter(file -> RecordConstant.HL_VIDEO.equals(file.getName()))
-                    .collect(Collectors.toList());
-            if (videos.isEmpty()) {
-                // 沿用旧投稿契约，无成片时该平台无需投稿，绝不改投原片。
-                before.finishPost(platform);
-                before.writeSelfToFile(path);
-                log.info("No highlight delivered, skipping platform: {}, path: {}", platform, path);
-                return;
-            }
-        }
-        boolean success;
-        statusManager.lockRecordForSubmission(path, platform);
+        if (uploader == null || !statusManager.lockRecordForSubmission(path, platform)) { return; }
+        PublicationResult result;
         try {
-            success = UploaderFactory.publish(platform, new UploadRequest(path, videos,
-                    UploaderFactory.recordingMetadata(platform, config, path), config.getNetDiskFileRenameSuffix(), config.getName()));
+            FileStatusModel before = FileStatusModel.loadFromFile(path);
+            if (before == null || before.isFinishPost(platform)) { return; }
+            if (UploadPlatformEnum.isHighlightOnly(platform)) {
+                videos = videos.stream().filter(file -> RecordConstant.HL_VIDEO.equals(file.getName()))
+                        .collect(Collectors.toList());
+                if (videos.isEmpty()) {
+                    // 沿用旧投稿契约，无成片时该平台无需投稿，绝不改投原片。
+                    before.finishPost(platform);
+                    before.writeSelfToFile(path);
+                    log.info("No highlight delivered, skipping platform: {}, path: {}", platform, path);
+                    return;
+                }
+            }
+            try {
+                result = UploaderFactory.publish(platform, new UploadRequest(path, videos,
+                        UploaderFactory.recordingMetadata(platform, config, path), config.getNetDiskFileRenameSuffix(), config.getName()));
+            } finally {
+                recordUploadedTraffic(path, platform, before, videos);
+            }
         } finally {
-            try { recordUploadedTraffic(path, platform, before, videos); }
-            finally { statusManager.releaseRecordForSubmission(path); }
+            statusManager.releaseRecordForSubmission(path);
         }
-        log.info("Recording publication finished, platform: {}, path: {}, success: {}", platform, path, success);
-        msgSendService.sendText(path + " 上传" + (success ? "成功" : "失败") + ", 类型: " + platform);
+        if (result == PublicationResult.BUSY) { return; }
+        log.info("Recording publication finished, platform: {}, path: {}, result: {}", platform, path, result);
+        msgSendService.sendText(path + " 上传" + (result == PublicationResult.SUCCESS ? "成功" : "失败") + ", 类型: " + platform);
     }
 
     /** driver 按本次新增的逐文件成功记录统计流量，包括部分上传成功的情况。 */

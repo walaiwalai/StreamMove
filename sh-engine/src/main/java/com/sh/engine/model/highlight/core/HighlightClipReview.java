@@ -152,6 +152,7 @@ public final class HighlightClipReview {
                 value.action.comicBasis.relation = basis.relation;
                 value.action.comicBasis.setupId = basis.setupId;
                 value.action.comicBasis.payoffId = basis.payoffId;
+                value.action.comicBasis.gameFrameId = basis.gameFrameId;
             }
         }
         value.startEvidenceId = source.startEvidenceId;
@@ -237,7 +238,10 @@ public final class HighlightClipReview {
                 if ("defusing".equals(event.getKind())) { defusing = event; }
                 firstOwn = Math.min(firstOwn, event.getFirstSeen());
                 requiredStart = Math.min(requiredStart, Math.max(evidence.getContextStart(), event.getLastAbsent()));
-                requiredEnd = Math.max(requiredEnd, event.getFirstSeen());
+                if (event.getCombat() != null) {
+                    requiredStart = Math.min(requiredStart, event.getCombat().lead());
+                }
+                requiredEnd = Math.max(requiredEnd, event.resultAt());
             }
             for (Event event : evidence.getEvents()) {
                 if (defusing != null && "round_result".equals(event.getKind()) && event.getSegment() == defusing.getSegment()) {
@@ -248,6 +252,13 @@ public final class HighlightClipReview {
                         && (firstOwn == Double.POSITIVE_INFINITY || event.getFirstSeen() >= firstOwn)) {
                     requiredEnd = Math.max(requiredEnd, event.getFirstSeen());
                 }
+            }
+            // 交手余量可能越过实际首末帧，此时取最外侧可用图片，避免退回模型给出的中段锚点。
+            if (evidence.getEvents().stream().anyMatch(event -> event.getCombat() != null)) {
+                DoubleSummaryStatistics available = inputIndex.values().stream().mapToDouble(ImageEvidence::getPts)
+                        .filter(pts -> pts >= evidence.getContextStart() && pts <= evidence.getContextEnd()).summaryStatistics();
+                requiredStart = Math.max(requiredStart, available.getMin());
+                requiredEnd = Math.min(requiredEnd, available.getMax());
             }
         }
         double before = Double.NEGATIVE_INFINITY, after = Double.POSITIVE_INFINITY;
@@ -282,7 +293,7 @@ public final class HighlightClipReview {
         private final double endSeconds;
     }
 
-    /** 只保留被引用完整语句及自然余量，重叠语句合并，较长等待由原合成器顺序跳剪。 */
+    /** 独立对白可跳剪；以本人战果为转折的对白连续保留铺垫、交手和反应。 */
     private List<OutputRange> outputRanges(OutputAnchors anchors) {
         if (!decision.isHighlight()) { return Collections.emptyList(); }
         List<OutputRange> result = new ArrayList<>();
@@ -294,7 +305,8 @@ public final class HighlightClipReview {
                 double from = Math.max(evidence.getContextStart(), line.getStart() - RESULT_TAIL_SECONDS);
                 double to = Math.min(evidence.getContextEnd(), line.getEnd() + RESULT_TAIL_SECONDS);
                 if (to <= from) { continue; }
-                if (!result.isEmpty() && result.get(result.size() - 1).end >= from) {
+                if (!result.isEmpty() && (decision.action.comicBasis.gameFrameId != null
+                        || result.get(result.size() - 1).end >= from)) {
                     OutputRange previous = result.remove(result.size() - 1);
                     result.add(new OutputRange(previous.start, Math.max(previous.end, to)));
                 } else { result.add(new OutputRange(from, to)); }
@@ -473,7 +485,7 @@ public final class HighlightClipReview {
     }
 
     /** 笑点必须回指原始铺垫和兑现；事后复盘不能倒置成事前承诺。定性趣味仍由审片负责。 */
-    private String comicIssue() {
+    private String comicIssue() throws IOException {
         ComicBasis basis = decision.action.comicBasis;
         if (basis == null || basis.relation == null) { return "missing_comic_basis"; }
         Map<String, HighlightEvidence.SpeechEvidence> speech = new HashMap<>();
@@ -490,6 +502,8 @@ public final class HighlightClipReview {
         if ((setupSpeech || payoffSpeech) != (decision.action.type == ActionType.DIALOGUE_PAYOFF)) {
             return "inconsistent_comic_relation";
         }
+        if (basis.gameFrameId != null && (!isDialogueDriven() || !outputEvidence().supportsReversal(speech.get(basis.setupId),
+                speech.get(basis.payoffId), image(basis.gameFrameId).pts))) { return "unverified_dialogue_result"; }
         double setupStart = setupSpeech ? speech.get(basis.setupId).getStart() : inputIndex.get(basis.setupId).pts;
         double setupEnd = setupSpeech ? speech.get(basis.setupId).getEnd() : setupStart;
         double payoffStart = payoffSpeech ? speech.get(basis.payoffId).getStart() : inputIndex.get(basis.payoffId).pts;
@@ -527,12 +541,13 @@ public final class HighlightClipReview {
             boolean comic = kind == Kind.COMIC_MOMENT;
             boolean response = comic && action.comicBasis != null && (action.comicBasis.relation == ComicRelation.DIALOGUE_EXCHANGE
                     || action.comicBasis.relation == ComicRelation.EVENT_THEN_REACTION);
-            boolean pressure = output.getEvents().stream().anyMatch(Event::isPressure) || kind == Kind.LOW_HEALTH_OUTPLAY;
+            boolean turnaround = !comic && output.hasTurnaround();
+            boolean pressure = turnaround || output.getEvents().stream().anyMatch(Event::isPressure) || kind == Kind.LOW_HEALTH_OUTPLAY;
             boolean result = output.getEvents().stream().anyMatch(Event::isOutcome)
                     || output.getObservedSelfDeaths() > 0 || output.getObservedSelfKills() > 0 || comic;
             boolean echo = action.speechEvidenceIds != null && output.echoedSpeech().stream()
                     .anyMatch(line -> action.speechEvidenceIds.contains(line.getId()));
-            boolean sequence = output.getObservedSelfKills() >= 2 || kind == Kind.OBJECTIVE_PLAY;
+            boolean sequence = turnaround || output.getObservedSelfKills() >= 2 || kind == Kind.OBJECTIVE_PLAY;
             int[] caps = {pressure || comic || sequence ? 2 : 1, comic || sequence && pressure ? 3 : sequence ? 2 : 1,
                     result ? 2 : 1, 2, echo || response ? 1 : 0};
             if (grades == null) { score = Math.min(score, Arrays.stream(caps).sum()); return; }
@@ -577,6 +592,7 @@ public final class HighlightClipReview {
         private ComicRelation relation;
         private String setupId;
         private String payoffId;
+        private String gameFrameId;
     }
 
     @Data

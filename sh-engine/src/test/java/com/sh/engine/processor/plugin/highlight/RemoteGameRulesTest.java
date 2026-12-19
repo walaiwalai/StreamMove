@@ -120,7 +120,7 @@ public class RemoteGameRulesTest {
     }
 
     @Test public void deltaDoesNotBootstrapStreamerIdentityFromAnAlreadySpectatedHud() {
-        HighlightEvidence result = new DeltaRemoteHighlightRules().interpret(Arrays.asList(
+        HighlightEvidence result = new DeltaRemoteHighlightRules(null).interpret(Arrays.asList(
                 delta(0, "测试队友乙", false),
                 delta(1, "测试队友乙", false, notice("knockdown", "测试对手丙", null))));
         assertEquals("unknown", result.getEvents().get(0).getActor());

@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class TaskLocalFiles {
     static final Path INPUT = Paths.get(RecordConstant.RECORD_METADATA_DIRECTORY, "input.json");
-    static final Path PENDING_INPUT = INPUT.resolveSibling("input.pending.json");
     private static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(1);
     @Value("${sh.video-save.path}/.highlight-tasks") private Path root;
 

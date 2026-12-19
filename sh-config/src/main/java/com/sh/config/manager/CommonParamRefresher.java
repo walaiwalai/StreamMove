@@ -15,7 +15,6 @@ import java.util.*;
 @DriverMode
 @Slf4j
 public class CommonParamRefresher {
-    private static final String CACHE_KEY_PREFIX = "streamCommonParam:";
     @Resource
     private CommonParamMapper commonParamMapper;
     @Resource
@@ -52,7 +51,7 @@ public class CommonParamRefresher {
 
     /** 替换指定环境的缓存，并记录不含参数值的刷新结果。 */
     private void replaceEnv(String env, Map<String, String> values) {
-        cacheManager.replaceHash(CACHE_KEY_PREFIX + env, values);
+        cacheManager.replaceHash(CommonParamCache.CACHE_KEY_PREFIX + env, values);
         log.info("Common parameters refreshed, env: {}, count: {}", env, values.size());
     }
 

@@ -8,6 +8,39 @@ import java.util.*;
 import static org.junit.Assert.*;
 
 public class CandidateRecallBoundaryTest {
+    @Test public void uncoveredSelfDeathUsesOnlyStrongPostDeathReactionsAndNormalWindowRules() {
+        Event death = RemoteHighlightRules.event("self_kda_death_gain", "self", "KDA", 60, 55);
+        death.setDeltaDeaths(1);
+        List<Peak> peaks = Arrays.asList(new Peak(59, 40), new Peak(85, 24), new Peak(100, 32));
+        List<Window> candidates = CandidateRecallPlanner.proposals(Collections.singletonList(death), peaks, 0, 120);
+        Window window = candidates.stream().filter(row -> row.getGameScore() > 0).findFirst().get();
+        assertEquals(42, window.getScore(), 0);
+        assertEquals(35, window.getStart(), 0);
+        assertEquals(105, window.getEnd(), 0);
+        assertEquals(Collections.singleton(60d), window.getEvents());
+        assertEquals(Collections.singleton(85d), window.getReactions());
+        assertFalse(death.isChange());
+        List<Peak> missed = Arrays.asList(new Peak(59, 40), new Peak(70, 23), new Peak(85.1, 40));
+        assertTrue(CandidateRecallPlanner.proposals(Collections.singletonList(death), missed, 0, 120)
+                .stream().noneMatch(row -> row.getGameScore() > 0));
+        death.setActor("unknown");
+        assertTrue(CandidateRecallPlanner.proposals(Collections.singletonList(death), peaks, 0, 120)
+                .stream().noneMatch(row -> row.getGameScore() > 0));
+    }
+
+    @Test public void laterGameWindowAlreadyCoveringDeathKeepsItsOriginalScoreAndAnchors() {
+        Event death = RemoteHighlightRules.event("self_kda_death_gain", "self", "KDA", 60, 55);
+        death.setDeltaDeaths(1);
+        Event battle = RemoteHighlightRules.event("kill", "self", "target", 80, 75);
+        battle.setTargets(2);
+        List<Window> candidates = CandidateRecallPlanner.proposals(Arrays.asList(death, battle),
+                Collections.singletonList(new Peak(70, 35)), 0, 120);
+        assertEquals(2, candidates.size());
+        Window selected = CandidateRecallPlanner.mergeAndLimit(candidates).get(0);
+        assertEquals(34, selected.getScore(), 0);
+        assertEquals(Collections.singleton(80d), selected.getEvents());
+    }
+
     @Test public void weakPromptNeedsFourSecondsAndVerifiedKillsUseOnlyTheHigherBase() {
         Event a = RemoteHighlightRules.event("feed", "unknown", "one", 20, 19);
         Event b = RemoteHighlightRules.event("feed", "unknown", "two", 23.99, 22);

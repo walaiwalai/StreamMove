@@ -145,6 +145,30 @@ public final class HighlightEvidence {
         return true;
     }
 
+    /** 只有本人确切击杀或阵亡的同帧图片能串起对白，助攻、播报和单纯掉血不独立证明结果。 */
+    public boolean dialogueResultAt(double pts) {
+        return dialogueResultAt(pts, 0);
+    }
+
+    /** 战果在上次缺席和首次出现之间发生，HUD 缺失跨过铺垫时无法证明先后。 */
+    private boolean dialogueResultAt(double pts, double since) {
+        for (Event event : events) {
+            if (event.firstSeen != pts || event.lastAbsent < since || !"self".equals(event.actor)) { continue; }
+            if (event.deltaDeaths != null && event.deltaDeaths > 0
+                    || event.isEligibleSelf() && event.deltaKills != null && event.deltaKills > 0) { return true; }
+        }
+        return false;
+    }
+
+    /** 兑现必须在同一段游戏里发生，不能让模型把事后发言倒置为事前承诺。 */
+    boolean supportsReversal(SpeechEvidence setup, SpeechEvidence reaction, double pts) {
+        if (setup.end > pts || pts >= reaction.start || !dialogueResultAt(pts, setup.end)) { return false; }
+        for (Event event : events) {
+            if ("boundary".equals(event.kind) && event.firstSeen > contextStart && event.firstSeen < contextEnd) { return false; }
+        }
+        return blockedIntervals.stream().noneMatch(block -> block.start < contextEnd && block.end > contextStart);
+    }
+
     /** 模型只引用转写编号；文字是有误识别可能的音频转写，不是主播身份的证明。 */
     @Getter @AllArgsConstructor
     public static final class SpeechEvidence {
@@ -230,6 +254,9 @@ public final class HighlightEvidence {
             throw new IllegalArgumentException("Invalid action context");
         }
         double from = Math.max(0, group.get(0).getFirstSeen() - beforeSeconds);
+        for (Event event : group) {
+            if (event.combat != null) { from = Math.min(from, event.combat.lead()); }
+        }
         double to = Math.min(duration, group.get(group.size() - 1).getLastSeen() + afterSeconds);
         int segment = group.get(0).getSegment();
         for (Event event : events) {
@@ -416,6 +443,41 @@ public final class HighlightEvidence {
         }
     }
 
+    /** 优先让审片看到压力最大一次交手的铺垫、低点和结果，沿用原有总图数限制。 */
+    public List<Double> combatMoments() {
+        List<Double> times = new ArrayList<>();
+        events.stream().filter(event -> event.combat != null)
+                .max(Comparator.comparingInt(event -> event.combat.pressurePoints + event.combat.adjustment))
+                .ifPresent(event -> {
+                    times.add(Math.max(contextStart, event.combat.lead()));
+                    times.add(event.combat.peakAt);
+                    times.add(event.combat.lowAt);
+                    times.add(event.firstSeen);
+                    times.add(Math.min(contextEnd, event.resultAt()));
+                });
+        return times;
+    }
+
+    /** 只在成片内有可见结局时允许高难度操作的评分上限。 */
+    boolean hasTurnaround() {
+        return getObservedSelfDeaths() == 0 && lifeObservations.stream().noneMatch(LifeObservation::isDead)
+                && events.stream().anyMatch(event -> event.combat != null && event.combat.peakAt >= contextStart
+                && event.combat.survivalAt != null && event.combat.survivalAt < contextEnd && "alive".equals(lifeStateAt(event.combat.survivalAt))
+                && (event.combat.escape || event.combat.outnumbered || event.combat.extreme || event.combat.reversal));
+    }
+
+    /** 同一段交手的观察值。血量和人数取同一压力峰帧，最低血量另记时间。 */
+    @Data
+    public static final class Combat {
+        private static final double MARGIN = 3;
+        private double start, lowAt, minHealth, peakAt, selfHealth, pressureLowerBound;
+        private Double enemyHealth, survivalAt;
+        private int enemies, allies, pressurePoints, adjustment;
+        private boolean extreme, reversal, outnumbered, escape;
+
+        double lead() { return Math.max(0, start - MARGIN); }
+    }
+
     /** 游戏规则产生的结构化观察；后续仅补充同一事件的连续出现和精定位信息。 */
     @Data
     public static class Event {
@@ -447,6 +509,13 @@ public final class HighlightEvidence {
         private boolean outcome;
         private boolean weak;
         private int targets;
+        private Combat combat;
+
+        /** 结果锚点包括可证实的生还，普通交手留三秒观察后续。 */
+        public double resultAt() {
+            if (combat == null) { return firstSeen; }
+            return combat.survivalAt == null ? firstSeen + Combat.MARGIN : combat.survivalAt;
+        }
         @JSONField(serialize = false, deserialize = false)
         private Long rowHash;
 

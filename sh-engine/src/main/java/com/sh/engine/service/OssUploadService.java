@@ -1,7 +1,6 @@
 package com.sh.engine.service;
 
 import java.io.File;
-import java.io.OutputStream;
 import java.io.IOException;
 import java.util.Date;
 
@@ -15,8 +14,6 @@ import java.util.Date;
  * @Date: 2026/2/19
  */
 public interface OssUploadService {
-    /** 下载对象到调用方管理的流；本方法不关闭输出流。 */
-    void download(String key, OutputStream output) throws IOException;
     /**
      * Upload a file with a specific key/name to OSS.
      *

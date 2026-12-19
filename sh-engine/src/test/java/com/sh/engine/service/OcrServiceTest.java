@@ -40,6 +40,27 @@ public class OcrServiceTest {
     }
 
     @Test
+    public void malformedOcrIsNotAnEmptyObservation() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            OcrService service = new OcrService();
+            set(service, "host", "127.0.0.1");
+            set(service, "port", String.valueOf(server.getPort()));
+            for (String response : Arrays.asList("null", "[{}]", "[{'score':0.8}]", "[{'text':'score missing'}]")) {
+                server.enqueue(new MockResponse().setBody(response));
+                try {
+                    service.recognize(new byte[]{1}, "frame.jpg");
+                    fail("Malformed OCR response accepted " + response);
+                } catch (IllegalStateException expected) {
+                    assertTrue(expected.getMessage().contains("OCR"));
+                }
+            }
+            server.enqueue(new MockResponse().setBody("[]"));
+            assertTrue(service.recognize(new byte[]{1}, "frame.jpg").isEmpty());
+        }
+    }
+
+    @Test
     public void sharedOcrUsesExistingMultipartProtocolAndParsesBoxes() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
@@ -80,7 +101,8 @@ public class OcrServiceTest {
             assertNull(delta.getEvents().get(0).getActor());
             for (String game : Arrays.asList("lol", "valorant", "delta")) {
                 RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
-                assertEquals("/game/" + game + "/detect", request.getPath());
+                String query = "lol".equals(game) ? "?detectHealthBars=true" : "";
+                assertEquals("/game/" + game + "/detect" + query, request.getPath());
                 assertEquals("Bearer test-token", request.getHeader("Authorization"));
                 assertTrue(request.getBody().readUtf8().contains("name=\"image\"; filename=\"frame.jpg\""));
             }

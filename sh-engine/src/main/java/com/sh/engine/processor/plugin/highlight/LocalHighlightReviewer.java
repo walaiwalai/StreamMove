@@ -135,6 +135,7 @@ public class LocalHighlightReviewer {
         double used = 0;
         for (HighlightClipReview row : ranked) {
             if (selected.size() >= policy.getMaxClips()) { break; }
+            if (omitsVerifiedReversal(row, ranked)) { continue; }
             HighlightClipReview clip = editPlanner.refine(row, work, context);
             if (!clip.fits(policy) || used + clip.getOutputDuration() > policy.getMaxTotalSeconds()
                     || selected.stream().anyMatch(clip::overlaps)) { continue; }
@@ -142,6 +143,19 @@ public class LocalHighlightReviewer {
             used += clip.getOutputDuration();
         }
         return selected;
+    }
+
+    /** 两路审片提名同一组原话时，不能因跳剪版更短而省掉已核实的战果。 */
+    private static boolean omitsVerifiedReversal(HighlightClipReview clip, List<HighlightClipReview> ranked) {
+        if (!clip.isDialogueDriven() || clip.getOutputIntervals().size() < 2) { return false; }
+        ComicBasis basis = clip.getDecision().getAction().getComicBasis();
+        for (HighlightClipReview other : ranked) {
+            if (!other.isDialogueDriven() || !clip.getSource().equals(other.getSource())) { continue; }
+            ComicBasis verified = other.getDecision().getAction().getComicBasis();
+            if (verified.getGameFrameId() != null && verified.getSetupId().equals(basis.getSetupId())
+                    && verified.getPayoffId().equals(basis.getPayoffId())) { return true; }
+        }
+        return false;
     }
 
     private List<HighlightClipReview> reviewCandidate(
@@ -157,7 +171,7 @@ public class LocalHighlightReviewer {
         evidence = evidence.withTimeline(mapping.getTimelineOrigin());
         List<HighlightClipReview> reviews = new ArrayList<>();
         List<SpeechEvidence> speech = new ArrayList<>();
-        List<HighlightClipReview> dialogues = reviewDialogues(session, evidence, speech, directory);
+        List<HighlightClipReview> dialogues = reviewDialogues(session, evidence, speech, directory, samples);
         List<HighlightEvidence> windows = includeSettlements(evidence, evidence.reviewWindows(), speech);
         List<Double> cues = new ArrayList<>();
         for (SpeechEvidence line : speech) {
@@ -220,7 +234,7 @@ public class LocalHighlightReviewer {
 
     /** 先读原句与弹幕。纯对白独立核对，待画面兑现的原句同时为综合审核提供时间线索。 */
     private List<HighlightClipReview> reviewDialogues(ReviewSession session, HighlightEvidence evidence, List<SpeechEvidence> speech,
-                                                     File directory) throws IOException {
+                                                     File directory, List<Frame> samples) throws IOException {
         DialogueReviewProtocol input = new DialogueReviewProtocol(evidence, session.context);
         if (input.getSpeechIndex().isEmpty()) { return Collections.emptyList(); }
         File group = new File(directory, "dialogues");
@@ -247,7 +261,7 @@ public class LocalHighlightReviewer {
             if (previous.isPresent()) {
                 result.addAll(previous.get());
             } else {
-                HighlightClipReview review = refineAction(session, first, Collections.emptyList(), action);
+                HighlightClipReview review = refineAction(session, first, samples, action);
                 checkpoint.save(action, identity, Collections.singletonList(review));
                 result.add(review);
             }
@@ -307,12 +321,12 @@ public class LocalHighlightReviewer {
         DialogueReviewProtocol dialogue = first != null && first.isDialogueDriven()
                 ? new DialogueReviewProtocol(evidence, session.context) : null;
         String instruction = first == null ? JOINT_REVIEW : "只复核当前看点，类型为" + first.getDecision().getKind() + "，只给一条判定。";
+        Map<String, ImageEvidence> imageIndex = imageInputs(supplied, blocks, "");
         String prompt = dialogue == null ? REVIEW + instruction + session.rules.instructions()
                 + "\n任务主体：" + JSON.toJSONString(session.context) + "\n结构化证据：" + JSON.toJSONString(new ReviewFacts(evidence))
-                : dialogue.detailPrompt();
-        blocks.add(TextContent.from(prompt));
+                : dialogue.detailPrompt(imageIndex);
+        blocks.add(0, TextContent.from(prompt));
         if (dialogue != null) { saveAudit(new File(directory, "speech-index.json"), dialogue.getSpeechIndex()); }
-        Map<String, ImageEvidence> imageIndex = imageInputs(supplied, blocks, "");
         JSONObject reply = model.request(blocks, imageIndex, directory, "review", dialogue == null ? PROMPT_VERSION : DialogueReviewProtocol.VERSION);
         try {
             Decision decision = dialogue == null ? decodeDecision(reply) : dialogue.decodeDetail(reply);
@@ -342,7 +356,7 @@ public class LocalHighlightReviewer {
     /** 在争议画面前后各 1.5 秒补帧，保留已核实的关键画面。 */
     private List<Frame> detailSamples(File video, HighlightClipReview review, List<Frame> overview, File directory)
             throws IOException {
-        if (review.isDialogueDriven()) { return dialogueSamples(video, review, directory); }
+        if (review.isDialogueDriven()) { return dialogueSamples(video, review, directory, overview); }
         Map<Double, Frame> frames = new TreeMap<>();
         for (ImageEvidence anchor : review.keyImages()) {
             double from = Math.max(review.getEvidence().getContextStart(), anchor.getPts() - DETAIL_MARGIN_SECONDS);
@@ -375,8 +389,9 @@ public class LocalHighlightReviewer {
         return new ArrayList<>(selected.values());
     }
 
-    /** 对白画面只作上下文；按实际保留原句采样，不把被删掉的等待当作主导动作。 */
-    private List<Frame> dialogueSamples(File video, HighlightClipReview review, File directory) throws IOException {
+    /** 先取对白原句的场景图，复用原有逐秒画面核对中间的本人战果。 */
+    private List<Frame> dialogueSamples(File video, HighlightClipReview review, File directory,
+                                        List<Frame> overview) throws IOException {
         List<Frame> selected = new ArrayList<>();
         for (VideoInterval interval : review.getOutputIntervals()) {
             double from = interval.getSecondFromVideoStart();
@@ -390,6 +405,14 @@ public class LocalHighlightReviewer {
             }
             if (selected.size() == DIALOGUE_IMAGES) { break; }
         }
+        HighlightEvidence evidence = review.getEvidence();
+        for (Frame frame : overview) {
+            if (selected.size() >= DETAIL_IMAGES) { break; }
+            if (frame.getPts() < review.getStart() || frame.getPts() >= review.getEnd()) { continue; }
+            if (evidence.dialogueResultAt(frame.getPts())
+                    && selected.stream().noneMatch(row -> row.getPts() == frame.getPts())) { selected.add(frame); }
+        }
+        selected.sort(Comparator.comparingDouble(Frame::getPts));
         return selected;
     }
 
@@ -434,7 +457,8 @@ public class LocalHighlightReviewer {
             moments.add(times.getMax());
         }
         int limit = moments.isEmpty() && cues.isEmpty() ? OVERVIEW_IMAGES : ACTION_IMAGES;
-        List<Double> targets = new ArrayList<>(moments);
+        List<Double> targets = evidence.combatMoments();
+        targets.addAll(moments);
         if (!moments.isEmpty()) {
             double first = Collections.min(moments);
             double last = Collections.max(moments);

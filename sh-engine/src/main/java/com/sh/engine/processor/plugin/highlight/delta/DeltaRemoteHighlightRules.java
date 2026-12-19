@@ -20,10 +20,7 @@ public final class DeltaRemoteHighlightRules implements RemoteHighlightRules {
     private static final Pattern NAME = Pattern.compile("(?=.*\\p{L})[\\p{L}\\p{N}_#·.-]{2,32}");
     private final String expectedPlayer;
 
-    /** driver 粗筛允许未知主体召回；task 必须使用任务快照提供的已核实身份。 */
-    public DeltaRemoteHighlightRules() { this(null); }
-
-    /** 主体不从候选首帧建立，避免从观战开始的素材把队友认作主播。 */
+    /** 未配置身份时仅作未知主体召回，不从候选首帧猜测主播身份。 */
     public DeltaRemoteHighlightRules(String playerName) {
         expectedPlayer = playerName == null ? null : identity(playerName);
         if (playerName != null && expectedPlayer == null) { throw new IllegalArgumentException("Invalid Delta player identity"); }

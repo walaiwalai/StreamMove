@@ -61,13 +61,13 @@ public class StatusManager {
     }
 
     /**
-     * 锁住当前录像路径正在被某个平台投递
+     * 尝试占用录像目录。重叠调度时只有取得占用的一轮可以写进度和释放目录。
      *
      * @param recordPath 录像存储路径
      * @param platform   投稿平台
      */
-    public void lockRecordForSubmission(String recordPath, String platform) {
-        uploadStatusMap.put(recordPath, platform);
+    public boolean lockRecordForSubmission(String recordPath, String platform) {
+        return uploadStatusMap.putIfAbsent(recordPath, platform) == null;
     }
 
     /**

@@ -91,7 +91,8 @@ public class HighlightHeadlineWriter {
             JSONObject value = JSON.parseObject(new String(Files.readAllBytes(saved.toPath()), StandardCharsets.UTF_8));
             Headline previous = new Headline(value.getString("title"), value.getObject("origin", Origin.class),
                     value.getString("focusId"), value.getString("signature"));
-            if (previous.origin == Origin.GENERATED && signature.equals(previous.signature) && previous.title != null
+            if (previous.origin == Origin.GENERATED && previous.title != null
+                    && DigestUtils.sha256Hex(signature + previous.title).equals(previous.signature)
                     && facts.focusId.equals(previous.focusId) && previous.title.startsWith(context.titlePrefix())
                     && previous.title.length() <= MAX_TITLE_LENGTH
                     && facts.rejections(previous.title.substring(context.titlePrefix().length())).isEmpty()) {
@@ -140,7 +141,10 @@ public class HighlightHeadlineWriter {
                         facts.images, checkDirectory, "headline_check", VERSION);
                 Optional<Draft> chosen = select(check, candidates, facts);
                 saveAudit(new File(checkDirectory, "validation.json"), check);
-                if (chosen.isPresent()) { return new Headline(chosen.get().fullTitle, Origin.GENERATED, facts.focusId, signature); }
+                if (chosen.isPresent()) {
+                    String title = chosen.get().fullTitle;
+                    return new Headline(title, Origin.GENERATED, facts.focusId, DigestUtils.sha256Hex(signature + title));
+                }
                 feedback = revision(check, facts) + String.join("", rejected);
             }
             return new Headline(null, Origin.DRAFT_REJECTED, facts.focusId, signature);

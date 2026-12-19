@@ -1,8 +1,7 @@
 package com.sh.engine.model.ffmpeg;
 
-import lombok.extern.slf4j.Slf4j;
-
 import java.io.File;
+import java.util.Arrays;
 
 /**
  * FFmpeg command for extracting audio from video segments.
@@ -13,13 +12,10 @@ import java.io.File;
  * @Author : caiwen
  * @Date: 2026/2/19
  */
-@Slf4j
 public class AudioExtractCmd extends AbstractCmd {
 
-    private final File inputFile;
+    public static final int TIMEOUT_SECONDS = 120;
     private final File outputFile;
-    private final int startSeconds;
-    private final int durationSeconds;
 
     /**
      * Creates an audio extraction command.
@@ -30,28 +26,11 @@ public class AudioExtractCmd extends AbstractCmd {
      * @param durationSeconds duration in seconds
      */
     public AudioExtractCmd(File inputFile, File outputFile, int startSeconds, int durationSeconds) {
-        super(buildCommand(inputFile, outputFile, startSeconds, durationSeconds));
-        this.inputFile = inputFile;
+        super(Arrays.asList("ffmpeg", "-nostdin", "-ss", String.valueOf(startSeconds),
+                "-i", inputFile.getAbsolutePath(), "-t", String.valueOf(durationSeconds),
+                "-vn", "-ar", "16000", "-ac", "1", "-acodec", "pcm_s16le", "-y",
+                outputFile.getAbsolutePath()), null);
         this.outputFile = outputFile;
-        this.startSeconds = startSeconds;
-        this.durationSeconds = durationSeconds;
-    }
-
-    private static String buildCommand(File inputFile, File outputFile, int startSeconds, int durationSeconds) {
-        // FFmpeg command format:
-        // ffmpeg -ss startSeconds -i input.mp4 -t duration -vn -ar 16000 -ac 1 -acodec pcm_s16le -y output.wav
-        // -vn: disable video
-        // -ar 16000: sample rate 16kHz (recommended by Alibaba Cloud ASR)
-        // -ac 1: mono channel
-        // -acodec pcm_s16le: 16-bit PCM encoding
-        // -y: overwrite output file
-        return String.format(
-                "ffmpeg -ss %d -i \"%s\" -t %d -vn -ar 16000 -ac 1 -acodec pcm_s16le -y \"%s\"",
-                startSeconds,
-                inputFile.getAbsolutePath(),
-                durationSeconds,
-                outputFile.getAbsolutePath()
-        );
     }
 
     @Override

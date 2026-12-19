@@ -150,7 +150,6 @@ public class SeiMediaClock {
                 }
             }
             List<Anchor> anchors = readAnchors(video, lengthSize);
-            anchors.sort(Comparator.comparingDouble(Anchor::getPts));
             log.info("SEI clock indexed: {}, anchors: {}", video.getName(), anchors.size());
             return new Source(video, duration, origin, anchors);
         } catch (IOException | InterruptedException error) {

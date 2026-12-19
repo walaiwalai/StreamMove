@@ -88,11 +88,22 @@ public class LlmServiceImpl implements LlmService {
         if (chatModel == null) {
             throw new UnsupportedOperationException("LLM is not available: check langchain4j.open-ai configuration");
         }
+        String text = generate(chatModel, UserMessage.from(prompt)).content().text();
+        return JSON.parseObject(extractJson(text), resultType);
+    }
+
+    /** 两类请求共享本机并发额度和完整性校验，普通文本也必须保留 SDK 的结束原因。 */
+    private Response<AiMessage> generate(ChatLanguageModel model, UserMessage message) {
         boolean acquired = false;
         try {
             acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
             if (!acquired) { throw new IllegalStateException("Local model capacity reached"); }
-            return parseResponse(chatModel.generate(prompt), resultType);
+            Response<AiMessage> response = model.generate(Collections.singletonList(message));
+            if (response == null || response.finishReason() != FinishReason.STOP || response.content() == null
+                    || response.content().hasToolExecutionRequests() || StringUtils.isBlank(response.content().text())) {
+                throw new IllegalStateException("Model did not return a complete text reply");
+            }
+            return response;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Local model admission interrupted", interrupted);
@@ -111,22 +122,10 @@ public class LlmServiceImpl implements LlmService {
         if (content == null || content.isEmpty()) { throw new IllegalArgumentException("Missing model input"); }
         long started = System.nanoTime();
         Response<AiMessage> response;
-        boolean acquired = false;
         try {
-            acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
-            if (!acquired) { throw new IOException("Local model capacity reached"); }
-            response = multimodalModel.generate(Collections.singletonList(UserMessage.from(content)));
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Local model admission interrupted", interrupted);
+            response = generate(multimodalModel, UserMessage.from(content));
         } catch (RuntimeException error) {
             throw new IOException("OpenAI-compatible model request failed", error);
-        } finally {
-            if (acquired) { localCapacity.release(); }
-        }
-        if (response == null || response.finishReason() != FinishReason.STOP || response.content() == null
-                || response.content().hasToolExecutionRequests() || StringUtils.isBlank(response.content().text())) {
-            throw new IOException("Model did not return a complete text reply");
         }
         JSONObject result = new JSONObject(true);
         result.put("transport", "openai-compatible-http");
@@ -145,15 +144,7 @@ public class LlmServiceImpl implements LlmService {
         return CompletableFuture.supplyAsync(() -> chat(prompt, resultType), EXECUTOR);
     }
 
-    private <T> T parseResponse(String response, Class<T> resultType) {
-        String jsonStr = extractJson(response);
-        return JSON.parseObject(jsonStr, resultType);
-    }
-
     private String extractJson(String content) {
-        if (content == null) {
-            return "{}";
-        }
         int start = content.indexOf('{');
         int end = content.lastIndexOf('}');
         if (start >= 0 && end > start) {

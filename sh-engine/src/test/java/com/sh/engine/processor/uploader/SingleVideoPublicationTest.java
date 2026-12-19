@@ -52,7 +52,7 @@ public class SingleVideoPublicationTest {
     }
 
     @Test public void threePlatformsExtractReadableCoversInSeparateDirectories() throws Exception {
-        File directory = temporary.newFolder();
+        File directory = temporary.newFolder("publication $HOME");
         File video = new File(directory, "highlight.v2.mp4");
         MediaCmd.command("ffmpeg", "-nostdin", "-v", "error",
                 "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=10", "-t", "2", "-c:v", "libx264", video.toString());

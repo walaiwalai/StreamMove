@@ -1,14 +1,14 @@
 package com.sh.config.utils;
 
-import lombok.extern.slf4j.Slf4j;
+import com.sh.config.exception.ErrorEnum;
+import com.sh.config.exception.StreamerRecordException;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
-import org.apache.commons.lang3.tuple.Pair;
 
+import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
-@Slf4j
 public class OkHttpClientUtil {
     private static final OkHttpClient CLIENT = new OkHttpClient().newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -17,35 +17,15 @@ public class OkHttpClientUtil {
             .callTimeout(60, TimeUnit.SECONDS)
             .build();
 
+    /** 非成功响应只上报状态码，避免将服务端回显的输入或凭据写入日志。 */
     public static String execute(Request request) {
         try (Response response = CLIENT.newCall(request).execute()) {
-            if (response.isSuccessful()) {
-                return response.body().string();
-            } else {
-                String message = response.message();
-                String bodyStr = response.body() != null ? response.body().string() : null;
-                log.error("http execute fail, message: {}, body: {}", message, bodyStr);
-                throw new RuntimeException(message);
+            if (!response.isSuccessful()) {
+                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "HTTP status " + response.code());
             }
-        } catch (Exception e) {
-            throw new RuntimeException(e.getMessage());
-        }
-    }
-
-    public static Pair<String, String> executeWithCookies(Request request) {
-        try (Response response = CLIENT.newCall(request).execute()) {
-            if (response.isSuccessful()) {
-                String body = response.body().string();
-                String newCookie = request.header("Set-Cookie");
-                return Pair.of(body, newCookie);
-            } else {
-                String message = response.message();
-                String bodyStr = response.body() != null ? response.body().string() : null;
-                log.error("http execute fail, message: {}, body: {}", message, bodyStr);
-                throw new RuntimeException(message);
-            }
-        } catch (Exception e) {
-            throw new RuntimeException(e.getMessage());
+            return response.body().string();
+        } catch (IOException error) {
+            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "HTTP request failed", error);
         }
     }
 }

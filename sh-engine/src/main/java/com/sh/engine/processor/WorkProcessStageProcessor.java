@@ -2,6 +2,7 @@ package com.sh.engine.processor;
 
 import com.sh.config.configuration.DriverMode;
 import cn.hutool.core.io.FileUtil;
+import com.alibaba.fastjson.JSONException;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.manager.ConfigFetcher;
@@ -80,8 +81,16 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
         if (!FileUtil.exist(path) || statusManager.isPathOccupied(path, StreamerInfoHolder.getCurStreamerName())) {
             return Collections.emptyList();
         }
-        FileStatusModel status = FileStatusModel.loadFromFile(path);
-        if (status == null) {
+        FileStatusModel status;
+        try {
+            status = FileStatusModel.loadFromFile(path);
+        } catch (JSONException error) {
+            // 仅隔离进度损坏的目录，不重置已投稿记录，也不输出可能含业务数据的 JSON。
+            log.warn("Invalid file status, retaining recording: {}", path);
+            return Collections.emptyList();
+        }
+        if (status == null || status.getFinishedPlugins() == null || status.getFinishedPlatforms() == null
+                || status.getUploadInfo() == null) {
             log.warn("File status unavailable, path: {}", path);
             return Collections.emptyList();
         }

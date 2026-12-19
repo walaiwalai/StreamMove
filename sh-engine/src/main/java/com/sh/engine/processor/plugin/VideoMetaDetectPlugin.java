@@ -2,6 +2,7 @@ package com.sh.engine.processor.plugin;
 
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.model.storage.FileStatusModel;
+import com.sh.config.model.storage.FileStatusModel.VideoMetaInfo;
 import com.sh.config.utils.DateUtil;
 import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.constant.ProcessPluginEnum;
@@ -19,6 +20,8 @@ import java.util.stream.Collectors;
 @Slf4j
 public class VideoMetaDetectPlugin implements VideoProcessPlugin {
 
+    private static final int PROBE_TIMEOUT_SECONDS = 300;
+
     @Override
     public String getPluginName() {
         return ProcessPluginEnum.VIDEO_META_DETECT.getType();
@@ -29,7 +32,7 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
         // 查找对应的录制文件（支持所有媒体格式）
         List<File> videoFiles = VideoFileUtil.listRecordedFiles(recordPath)
                 .stream()
-                .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex))
+                .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex).thenComparing(File::getName))
                 .collect(Collectors.toList());
         if (CollectionUtils.isEmpty(videoFiles)) {
             log.info("Video files do not exist: {}", recordPath);
@@ -38,61 +41,24 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
 
         // 创建视频元信息映射
         FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(recordPath);
-        Map<String, FileStatusModel.VideoMetaInfo> metaMap = fileStatusModel.getMetaMap();
+        Map<String, VideoMetaInfo> metaMap = fileStatusModel.getMetaMap();
         if (metaMap == null) {
             metaMap = new HashMap<>();
         }
 
         // 处理每个视频文件，获取元信息
         Date baseRecordTime = DateUtil.covertStr2Date((new File(recordPath)).getName(), DateUtil.YYYY_MM_DD_HH_MM_SS_V2);
-        long baseTimestamp = baseRecordTime.getTime() / 1000;
-        long cumulativeTime = 0;
+        long start = baseRecordTime.getTime() / 1000;
         for (File videoFile : videoFiles) {
-            String name = videoFile.getName();
-            FileStatusModel.VideoMetaInfo info = metaMap.get(name);
-            int videoDuration;
-            if (info != null) {
-                videoDuration = info.getDurationSecond();
-            } else {
-                // 获取当前视频的时长信息
-                VideoDurationDetectCmd videoDurationDetectCmd = new VideoDurationDetectCmd(videoFile.getAbsolutePath());
-                VideoSizeDetectCmd videoSizeDetectCmd = new VideoSizeDetectCmd(videoFile.getAbsolutePath());
-                try {
-                    videoDurationDetectCmd.execute(60 * 5);
-                    if (!videoDurationDetectCmd.isNormalExit() || !(videoDurationDetectCmd.getDurationSeconds() > 0)) {
-                        return false;
-                    }
-                    videoSizeDetectCmd.execute(60 * 5);
-                    if (!videoSizeDetectCmd.isNormalExit()) { return false; }
-                } catch (StreamerRecordException error) {
-                    if (Thread.currentThread().isInterrupted()) { throw error; }
-                    log.warn("Media probe failed, retaining recording: {}", videoFile, error);
-                    return false;
-                }
-                videoDuration = (int) videoDurationDetectCmd.getDurationSeconds();
-
-                long videoStartTimestamp = baseTimestamp + cumulativeTime;
-                long videoEndTimeStamp = videoStartTimestamp + (long) videoDuration;
-
-                // 创建视频元信息对象
-                info = new FileStatusModel.VideoMetaInfo();
-                info.setDurationSecond((int) videoDuration);
-                info.setHeight(videoSizeDetectCmd.getHeight());
-                info.setWidth(videoSizeDetectCmd.getWidth());
-                info.setRecordStartTimeStamp(videoStartTimestamp);
-                info.setRecordEndTimeStamp(videoEndTimeStamp);
-
-                // 记录视频元信息
-                metaMap.put(name, info);
-                if (videoSizeDetectCmd.getWidth() == 0 && videoSizeDetectCmd.getHeight() == 0) {
-                    log.info("Detected audio-only meta info for {}: duration={}s, no video stream",
-                            name, videoDuration);
-                } else {
-                    log.info("Detected video meta info for {}: duration={}s, resolution={}x{}",
-                            name, videoDuration, videoSizeDetectCmd.getWidth(), videoSizeDetectCmd.getHeight());
-                }
+            VideoMetaInfo info = metaMap.get(videoFile.getName());
+            if (info == null) {
+                info = detect(videoFile);
+                if (info == null) { return false; }
+                metaMap.put(videoFile.getName(), info);
             }
-            cumulativeTime += videoDuration;
+            info.setRecordStartTimeStamp(start);
+            start += info.getDurationSecond();
+            info.setRecordEndTimeStamp(start);
         }
 
         fileStatusModel.setMetaMap(metaMap);
@@ -100,6 +66,28 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
         return true;
     }
 
+    /** 探测失败时保留分片并推迟整场处理，中断则交由上层停止。 */
+    private VideoMetaInfo detect(File file) {
+        VideoDurationDetectCmd duration = new VideoDurationDetectCmd(file.getAbsolutePath());
+        VideoSizeDetectCmd size = new VideoSizeDetectCmd(file.getAbsolutePath());
+        try {
+            duration.execute(PROBE_TIMEOUT_SECONDS);
+            if (!duration.isNormalExit() || !(duration.getDurationSeconds() > 0)) { return null; }
+            size.execute(PROBE_TIMEOUT_SECONDS);
+            if (!size.isNormalExit()) { return null; }
+        } catch (StreamerRecordException error) {
+            if (Thread.currentThread().isInterrupted()) { throw error; }
+            log.warn("Media probe failed, retaining recording: {}", file, error);
+            return null;
+        }
+        VideoMetaInfo info = new VideoMetaInfo();
+        info.setDurationSecond((int) duration.getDurationSeconds());
+        info.setHeight(size.getHeight());
+        info.setWidth(size.getWidth());
+        log.info("Detected media: {}, duration={}s, resolution={}x{}",
+                file, info.getDurationSecond(), info.getWidth(), info.getHeight());
+        return info;
+    }
 
     @Override
     public int getMaxProcessParallel() {

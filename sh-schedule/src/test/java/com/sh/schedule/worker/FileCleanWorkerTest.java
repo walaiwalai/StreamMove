@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.*;
 
 public class FileCleanWorkerTest {
     @Rule
@@ -105,9 +106,9 @@ public class FileCleanWorkerTest {
         ApplicationContext previousContext = SpringUtil.getApplicationContext();
         try (StaticApplicationContext context = new StaticApplicationContext()) {
             if (hours > 0) {
-                context.getBeanFactory().registerSingleton("parameters", new CommonParamCache() {
-                    @Override public int getInt(CommonParamKey key, int defaultValue) { return defaultValue; }
-                });
+                CommonParamCache parameters = spy(new CommonParamCache());
+                doReturn(null).when(parameters).get(any(CommonParamKey.class));
+                context.getBeanFactory().registerSingleton("parameters", parameters);
             }
             context.refresh();
             new SpringUtil().setApplicationContext(context);
@@ -117,12 +118,11 @@ public class FileCleanWorkerTest {
             Method clean = FileCleanWorker.class.getDeclaredMethod("cleanRecord", File.class,
                     StatusManager.class, MsgSendService.class, long.class);
             clean.setAccessible(true);
-            MsgSendService messages = new MsgSendService() {
-                @Override public void sendText(String message) { assertTrue(message.contains(directory.toString())); }
-                @Override public void sendImage(File imageFile) { throw new AssertionError("unexpected image"); }
-            };
+            MsgSendService messages = mock(MsgSendService.class);
             clean.invoke(new FileCleanWorker(), new File(directory, "fileStatus.json"), new StatusManager(),
                     messages, 1L + TimeUnit.HOURS.toMillis(hours));
+            if (hours > 0 && !directory.exists()) { verify(messages).sendText(contains(directory.toString())); }
+            verifyNoMoreInteractions(messages);
         } finally {
             new SpringUtil().setApplicationContext(previousContext);
             configs.set(null, previous);

@@ -12,13 +12,13 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 将当前环境的通用参数加载到独立的 Redis Hash。
+ * 按当前环境读取通用参数。写入由 driver 的 CommonParamRefresher 负责。
  */
 @Slf4j
 @Component
 public class CommonParamCache {
     public static final int DEFAULT_FAILED_UPLOAD_HOURS = 24;
-    private static final String CACHE_KEY_PREFIX = "streamCommonParam:";
+    static final String CACHE_KEY_PREFIX = "streamCommonParam:";
 
     @Resource
     private CacheManager cacheManager;

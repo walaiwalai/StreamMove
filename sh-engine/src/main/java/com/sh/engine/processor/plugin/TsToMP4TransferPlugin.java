@@ -4,8 +4,7 @@ import com.sh.config.utils.EnvUtil;
 import com.sh.engine.constant.ProcessPluginEnum;
 import com.sh.engine.service.VideoMergeService;
 import com.sh.message.service.MsgSendService;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.collections4.CollectionUtils;
+import cn.hutool.core.io.file.FileNameUtil;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.springframework.stereotype.Component;
@@ -21,12 +20,11 @@ import java.util.stream.Collectors;
  * @Date 2025 08 09 00 33
  **/
 @Component
-@Slf4j
 public class TsToMP4TransferPlugin implements VideoProcessPlugin {
     @Resource
     private VideoMergeService videoMergeService;
     @Resource
-    MsgSendService msgSendService;
+    private MsgSendService msgSendService;
 
     @Override
     public String getPluginName() {
@@ -36,27 +34,21 @@ public class TsToMP4TransferPlugin implements VideoProcessPlugin {
     @Override
     public boolean process(String recordPath) {
         // 只有录像才能进行合并
-        List<File> tsFiles = FileUtils.listFiles(new File(recordPath), FileFilterUtils.suffixFileFilter("ts"), null)
+        List<File> tsFiles = FileUtils.listFiles(new File(recordPath), FileFilterUtils.suffixFileFilter(".ts"), null)
                 .stream()
                 .sorted(Comparator.comparingLong(File::lastModified))
                 .collect(Collectors.toList());
-        if (CollectionUtils.isEmpty(tsFiles)) {
-            return true;
-        }
         for (File tsFile : tsFiles) {
-            File mp4File = new File(tsFile.getParent(), tsFile.getName().replace(".ts", ".mp4"));
+            File mp4File = new File(tsFile.getParent(), FileNameUtil.getPrefix(tsFile) + ".mp4");
             if (mp4File.exists()) {
                 continue;
             }
 
-            boolean success = videoMergeService.ts2Mp4(tsFile);
-            if (success) {
-                if (EnvUtil.isProd()) {
-                    FileUtils.deleteQuietly(tsFile);
-                }
-            } else {
+            if (!videoMergeService.ts2Mp4(tsFile)) {
                 msgSendService.sendText("ts文件转换成MP4失败！路径为：" + tsFile.getAbsolutePath());
+                return false;
             }
+            if (EnvUtil.isProd()) { FileUtils.deleteQuietly(tsFile); }
         }
         return true;
     }

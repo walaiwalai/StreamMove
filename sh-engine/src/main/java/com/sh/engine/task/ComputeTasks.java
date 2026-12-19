@@ -6,7 +6,6 @@ import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.GameFrameDetection;
 import com.sh.engine.model.highlight.core.OcrTextDetection;
 import com.sh.config.utils.ExecutorPoolUtil;
-import com.sh.engine.model.ffmpeg.AudioExtractCmd;
 import com.sh.engine.service.AsrService;
 import com.sh.engine.service.LlmService;
 import com.sh.engine.service.OcrService;
@@ -100,24 +99,6 @@ public class ComputeTasks {
             throw new IllegalArgumentException("Invalid ASR audio or offset");
         }
         return execute(TaskType.ASR, keys -> new AsrTask(upload(audio, keys), offsetSeconds));
-    }
-
-    public List<AsrSegment> transcribeSegment(File video, int start, int end) {
-        if (video == null || !video.isFile() || start < 0 || end <= start) {
-            throw new IllegalArgumentException("Invalid ASR video interval");
-        }
-        Path audio = null;
-        try {
-            audio = Files.createTempFile("compute-input-", ".wav");
-            AudioExtractCmd command = new AudioExtractCmd(video, audio.toFile(), start, end - start);
-            command.execute(120);
-            if (!command.isSuccess()) { throw new IllegalStateException("Audio extraction failed"); }
-            return transcribeAudio(audio.toFile(), start);
-        } catch (IOException error) {
-            throw new IllegalStateException("Cannot prepare ASR input", error);
-        } finally {
-            deleteTemporary(audio);
-        }
     }
 
     public JSONObject chatText(String prompt) {

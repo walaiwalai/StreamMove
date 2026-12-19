@@ -558,7 +558,7 @@ public class HighlightHeadlineWriterTest {
         verify(llm, times(2)).chat(anyList());
         assertTrue(new File(work, "headline/check/validation.json").isFile());
         JSONObject checkpoint = read("headline/checkpoint.json");
-        checkpoint.put("title", context().title("天降五杀"));
+        checkpoint.put("title", context().title("转头偷塔又赢一局"));
         Files.write(new File(work, "headline/checkpoint.json").toPath(), checkpoint.toJSONString().getBytes(StandardCharsets.UTF_8));
         assertNull(writer.write(context(), selected, work).getTitle());
         for (int i = 0; i < 4; i++) { chat.get(i).setSecond(i); }

@@ -1,6 +1,5 @@
 package com.sh.engine.service.impl.asr;
 
-import cn.hutool.core.io.FileUtil;
 import com.alibaba.dashscope.audio.asr.transcription.*;
 import com.alibaba.dashscope.common.TaskStatus;
 import com.google.gson.Gson;
@@ -8,9 +7,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.sh.config.utils.OkHttpClientUtil;
-import com.sh.engine.model.StreamerInfoHolder;
 import com.sh.engine.model.asr.AsrSegment;
-import com.sh.engine.model.ffmpeg.AudioExtractCmd;
 import com.sh.config.utils.EnvUtil;
 import com.sh.engine.task.ComputeTasks;
 import com.sh.engine.service.AsrService;
@@ -28,6 +25,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Alibaba Cloud DashScope ASR (Fun-ASR) implementation.
@@ -48,6 +46,7 @@ import java.util.List;
 @Slf4j
 @ConditionalOnProperty(name = "asr.provider", havingValue = "aliyun", matchIfMissing = true)
 public class AliyunAsrServiceImpl implements AsrService {
+    private static final int CLOUD_EXTRACTION_TIMEOUT_SECONDS = 300;
     @Resource private ComputeTasks computeTasks;
 
     @Value("${asr.aliyun.api-key:}")
@@ -62,6 +61,11 @@ public class AliyunAsrServiceImpl implements AsrService {
     private final Gson gson = new Gson();
 
     @Override
+    public int extractionTimeoutSeconds() {
+        return EnvUtil.isTaskMode() ? CLOUD_EXTRACTION_TIMEOUT_SECONDS : AsrService.super.extractionTimeoutSeconds();
+    }
+
+    @Override
     public List<AsrSegment> transcribeAudio(File audio, int offsetSeconds) {
         if (!EnvUtil.isTaskMode()) {
             return computeTasks.transcribeAudio(audio, offsetSeconds);
@@ -72,52 +76,16 @@ public class AliyunAsrServiceImpl implements AsrService {
         if (audio == null || !audio.isFile() || offsetSeconds < 0) {
             throw new IllegalArgumentException("Invalid ASR audio or offset");
         }
-        String url = ossUploadService.uploadAndGetUrl(audio, "asr/audio/" + audio.getName());
-        return submitAsrTask(url, offsetSeconds);
-    }
-
-    @Override
-    public List<AsrSegment> transcribeSegment(File videoFile, int startSeconds, int endSeconds) {
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.transcribeSegment(videoFile, startSeconds, endSeconds);
-        }
-        if (StringUtils.isAnyBlank(apiKey, model)) {
-            throw new UnsupportedOperationException("ASR is not configured: asr.aliyun.api-key and asr.aliyun.model are required");
-        }
-
-        // 1. Extract audio from video segment
-        File tempAudioFile = extractAudio(videoFile, startSeconds, endSeconds);
-        if (tempAudioFile == null) {
-            return Collections.emptyList();
-        }
-
-        // 2. Upload to OSS to get public URL
-        // Note: Alibaba Cloud ASR requires public HTTP URL, does not support local file path
-        String ossKey = "asr/" + StreamerInfoHolder.getCurStreamerName() + "/" + tempAudioFile.getName();
-        String audioUrl = ossUploadService.uploadAndGetUrl(tempAudioFile, ossKey);
-
-        // 3. Submit ASR task
-        return submitAsrTask(audioUrl, startSeconds);
-    }
-
-    /**
-     * Extract audio from video segment using FFmpeg
-     */
-    private File extractAudio(File videoFile, int startSeconds, int endSeconds) {
-        File tempDir = new File(videoFile.getParentFile(), "asr");
-        FileUtil.mkdir(tempDir);
-
-        File audioFile = new File(tempDir, FileUtil.getPrefix(videoFile) + "-" + startSeconds + "-" + endSeconds + ".wav");
-        int duration = endSeconds - startSeconds;
-        AudioExtractCmd cmd = new AudioExtractCmd(videoFile, audioFile, startSeconds, duration);
-        cmd.execute(300);
-
-        if (cmd.isSuccess()) {
-            log.error("Audio extraction successfully, video: {}, segment: {}-{}s", videoFile.getName(), startSeconds, endSeconds);
-            return audioFile;
-        } else {
-            log.error("Audio extraction failed, video: {}, segment: {}-{}s", videoFile.getName(), startSeconds, endSeconds);
-            return null;
+        // 每次上传独占一个临时对象，签名或转写失败也只清理本次输入。
+        String key = "asr/audio/" + UUID.randomUUID() + "-" + audio.getName();
+        try {
+            return submitAsrTask(ossUploadService.uploadAndGetUrl(audio, key), offsetSeconds);
+        } finally {
+            try {
+                ossUploadService.delete(key);
+            } catch (RuntimeException error) {
+                log.warn("Cloud ASR input cleanup failed, key: {}, errorType: {}", key, error.getClass().getName());
+            }
         }
     }
 
@@ -153,22 +121,18 @@ public class AliyunAsrServiceImpl implements AsrService {
      */
     private List<AsrSegment> parseAsrResult(TranscriptionResult result, int segmentOffsetSeconds) {
         List<AsrSegment> segments = new ArrayList<>();
-        if (CollectionUtils.isEmpty(result.getResults())) {
-            log.warn("ASR result is empty");
-            return segments;
+        if (result == null || result.getTaskStatus() != TaskStatus.SUCCEEDED || CollectionUtils.isEmpty(result.getResults())) {
+            throw new IllegalStateException("ASR task did not return a successful result");
         }
 
         for (TranscriptionTaskResult taskResult : result.getResults()) {
-            if (taskResult.getSubTaskStatus() != TaskStatus.SUCCEEDED) {
-                log.warn("ASR subtask failed: status={}, message={}",
-                        taskResult.getSubTaskStatus(), taskResult.getMessage());
-                continue;
+            if (taskResult == null || taskResult.getSubTaskStatus() != TaskStatus.SUCCEEDED) {
+                throw new IllegalStateException("ASR subtask failed, taskId: " + result.getTaskId());
             }
 
             String transcriptionUrl = taskResult.getTranscriptionUrl();
-            if (transcriptionUrl == null || transcriptionUrl.isEmpty()) {
-                log.warn("ASR transcription URL is empty");
-                continue;
+            if (StringUtils.isBlank(transcriptionUrl)) {
+                throw new IllegalStateException("Missing ASR transcription URL, taskId: " + result.getTaskId());
             }
 
             // Download and parse transcription JSON
@@ -188,30 +152,53 @@ public class AliyunAsrServiceImpl implements AsrService {
         String json = OkHttpClientUtil.execute(request);
         JsonObject jsonResult = gson.fromJson(json, JsonObject.class);
 
-        JsonArray transcripts = jsonResult.getAsJsonArray("transcripts");
-        if (transcripts == null || transcripts.isJsonNull()) {
-            log.warn("No transcripts in ASR result");
-            return segments;
+        JsonArray transcripts = jsonResult == null ? null : jsonResult.getAsJsonArray("transcripts");
+        if (transcripts == null) {
+            throw new IllegalStateException("Missing transcripts in ASR result");
         }
 
         for (JsonElement transcript : transcripts) {
-            JsonArray sentences = transcript.getAsJsonObject().getAsJsonArray("sentences");
-            if (sentences == null) {
-                continue;
+            JsonObject channel = transcript.getAsJsonObject();
+            JsonArray sentences = channel.getAsJsonArray("sentences");
+            if (sentences == null || sentences.size() == 0) {
+                JsonElement text = channel.get("text");
+                // 明确的空分句列表或空转写表示静音；存在文字却无分句时缺失时间依据。
+                if (text == null && sentences != null) { continue; }
+                if (text != null && text.isJsonPrimitive() && StringUtils.isBlank(text.getAsString())) { continue; }
+                throw new IllegalStateException("Missing timestamped ASR sentences");
             }
             for (JsonElement sentence : sentences) {
                 JsonObject sentObj = sentence.getAsJsonObject();
-                int startMs = sentObj.get("begin_time").getAsInt();
-                int endMs = sentObj.get("end_time").getAsInt();
-                String text = sentObj.get("text").getAsString();
+                int startMs = timestamp(sentObj.get("begin_time"));
+                int endMs = timestamp(sentObj.get("end_time"));
+                int endSeconds = (int) Math.ceil(endMs / 1000d);
+                if (startMs < 0 || endMs <= startMs || endSeconds > Integer.MAX_VALUE - segmentOffsetSeconds) {
+                    throw new IllegalStateException("Invalid ASR sentence timestamps");
+                }
+                JsonElement text = sentObj.get("text");
+                if (text == null || !text.isJsonPrimitive() || !text.getAsJsonPrimitive().isString()) {
+                    throw new IllegalStateException("Invalid ASR sentence text");
+                }
 
                 segments.add(AsrSegment.builder()
                         .startTime(segmentOffsetSeconds + (startMs / 1000))
-                        .endTime(segmentOffsetSeconds + (endMs / 1000))
-                        .text(text)
+                        .endTime(segmentOffsetSeconds + endSeconds)
+                        .text(text.getAsString())
                         .build());
             }
         }
         return segments;
+    }
+
+    /** 毫秒字段必须能精确表示，Gson 的 getAsInt 会截断小数和溢出的高位。 */
+    private int timestamp(JsonElement value) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalStateException("Missing ASR sentence timestamp");
+        }
+        try {
+            return value.getAsBigDecimal().intValueExact();
+        } catch (ArithmeticException error) {
+            throw new IllegalStateException("Invalid ASR sentence timestamp", error);
+        }
     }
 }

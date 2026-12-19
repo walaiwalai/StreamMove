@@ -62,6 +62,31 @@ public class WhisperAsrServiceImplTest {
         catch (IllegalStateException expected) { assertTrue(expected.getMessage().contains("segments")); }
     }
 
+    @Test public void invalidSegmentTimesAreNotReplacedByZeroOrRoundedIntoValidSpeech() {
+        assertTrue(WhisperAsrServiceImpl.parse("{'segments':[]}", 10).isEmpty());
+        for (String row : Arrays.asList("{'end':2}", "{'start':1}", "{'start':-0.1,'end':2}",
+                "{'start':true,'end':2,'text':'x'}", "{'start':1.5,'end':1.5,'text':'x'}",
+                "{'start':1.4,'end':1.2}", "{'start':0,'end':2147483647}")) {
+            try {
+                WhisperAsrServiceImpl.parse("{'segments':[" + row + "]}", 10);
+                fail("Invalid Whisper segment accepted " + row);
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("timestamp"));
+            }
+        }
+    }
+
+    @Test public void incompleteSpeechCannotBeUsedAsEvidenceOrSilence() {
+        for (String response : Arrays.asList("{'text':'speech','segments':[]}", "{'segments':[{'start':1,'end':2}]}")) {
+            try {
+                WhisperAsrServiceImpl.parse(response, 0);
+                fail("Incomplete speech accepted");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("segment"));
+            }
+        }
+    }
+
     @Test public void preservesSegmentLabelsWithoutCopyingWholeCandidateEmotion() {
         String response = "{\"candidate_analysis\":{\"emotion\":\"happy\",\"event\":\"BGM\"},"
                 + "\"segments\":[{\"start\":0.3,\"end\":2.4,\"text\":\"看这里\","

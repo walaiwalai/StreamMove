@@ -2,9 +2,10 @@ package com.sh.engine.model.ffmpeg;
 
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import java.util.Arrays;
 
 /**
- * 视频时长检查命令（返回整数秒数）
+ * 视频时长检查命令，保留小数秒。
  *
  * @Author caiwen
  * @Date 2024 10 26 10 52
@@ -15,15 +16,8 @@ public class VideoDurationDetectCmd extends AbstractCmd {
     private double durationSeconds;
 
     public VideoDurationDetectCmd(String filePath) {
-        super(buildCommand(filePath));
-    }
-
-    /**
-     * 构建跨平台的命令
-     */
-    private static String buildCommand(String filePath) {
-        String quotedPath = "\"" + filePath + "\"";
-        return "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 " + quotedPath;
+        super(Arrays.asList("ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", filePath), null);
     }
 
     @Override
@@ -53,7 +47,7 @@ public class VideoDurationDetectCmd extends AbstractCmd {
     }
 
     /**
-     * 获取视频时长（整数秒数，四舍五入）
+     * 获取视频时长（秒）
      */
     public double getDurationSeconds() {
         return durationSeconds;

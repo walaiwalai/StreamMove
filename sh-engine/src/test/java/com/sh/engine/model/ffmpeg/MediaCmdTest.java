@@ -12,6 +12,17 @@ import static org.junit.Assert.*;
 public class MediaCmdTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
+    @Test public void audioExtractionPreservesLiteralFileNames() throws Exception {
+        File source = new File(temp.getRoot(), "source $HOME.wav");
+        File target = new File(temp.getRoot(), "output $HOME.wav");
+        MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "sine=duration=2:sample_rate=48000", source.toString());
+        AudioExtractCmd extraction = new AudioExtractCmd(source, target, 1, 1);
+        extraction.execute(10);
+        assertTrue(extraction.isSuccess());
+        assertEquals(1, MediaCmd.duration(target), .01);
+    }
+
     @Test public void fullLengthAudioCannotHideTruncatedVideo() throws Exception {
         File broken = new File(temp.getRoot(), "short-video.mp4");
         MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",

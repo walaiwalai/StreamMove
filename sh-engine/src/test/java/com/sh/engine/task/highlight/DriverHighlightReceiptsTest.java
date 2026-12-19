@@ -37,12 +37,13 @@ public class DriverHighlightReceiptsTest {
         verify(accepted).remove(key, JSON.toJSONString(value));
     }
 
-    @Test public void rejectsCrossJobDeletionReferencesBeforeCallingTheSdk() throws Exception {
+    @Test public void rejectsMismatchedDeletionReferencesBeforeCallingTheSdk() throws Exception {
         HighlightTransfer value = takeover();
         for (String key : Arrays.asList("candidates/another-job/c001.mp4", "danmaku/record.txt",
-                "asr/audio/sample.wav", "candidates/" + value.getJobId() + "/../other.mp4")) {
+                "asr/audio/sample.wav", "candidates/" + value.getJobId() + "/../other.mp4",
+                "candidates/" + value.getJobId() + "/c002.mp4")) {
             value.getAssets().get(0).setKey(key);
-            try { value.validate(); fail("deletion outside this batch was allowed"); }
+            try { value.validate(); fail("inconsistent deletion reference was allowed"); }
             catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("object reference")); }
         }
     }

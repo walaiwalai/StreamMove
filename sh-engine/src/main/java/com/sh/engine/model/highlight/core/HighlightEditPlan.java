@@ -98,8 +98,22 @@ public final class HighlightEditPlan {
         }
     }
 
+    /** 战斗片段只在原动作所在的连续本人视角内补前后余量，笑点仍可保留观战反应。 */
+    public static VideoInterval editingBounds(HighlightClipReview clip) {
+        HighlightEvidence evidence = clip.getEvidence();
+        double from = evidence.getContextStart(), to = evidence.getContextEnd();
+        if (clip.getDecision().getKind() != HighlightClipReview.Kind.COMIC_MOMENT) {
+            for (HighlightEvidence.BlockedInterval blocked : evidence.getBlockedIntervals()) {
+                if (blocked.getEnd() <= clip.getStart()) { from = Math.max(from, blocked.getEnd()); }
+                if (blocked.getStart() >= clip.getEnd()) { to = Math.min(to, blocked.getStart()); }
+            }
+        }
+        return new VideoInterval(clip.getSource(), from, to);
+    }
+
     /** 生成模型与领域校验共用的受保护窗口；点窗口只表示必需图片，不用于媒体截取。 */
     public static List<VideoInterval> requiredIntervals(HighlightClipReview original) throws IOException {
+        VideoInterval bounds = editingBounds(original);
         List<VideoInterval> result = new ArrayList<>();
         Set<ImageEvidence> images = new LinkedHashSet<>(original.keyImages());
         for (String id : original.getDecision().getAction().getEvidenceIds()) {
@@ -120,26 +134,30 @@ public final class HighlightEditPlan {
                 double onset = event.getLastAbsent() < event.getFirstSeen()
                         ? event.getLastAbsent() - PROCESS_MARGIN_SECONDS : event.getFirstSeen() - 3;
                 double end = event.isOutcome() || event.getComboSize() != null ? event.getLastSeen() : event.getFirstSeen();
+                if (event.getCombat() != null && original.getDecision().getKind() != HighlightClipReview.Kind.COMIC_MOMENT) {
+                    onset = Math.min(onset, event.getCombat().lead());
+                    end = Math.max(end, event.resultAt());
+                }
                 if ("defusing".equals(event.getKind()) && event.isEligibleSelf()) {
                     // 本人开始拆包后，保留同回合结果，不能按最后一个击杀裁断。
                     end = original.getEvidence().getEvents().stream().filter(row -> "round_result".equals(row.getKind())
                             && row.getSegment() == event.getSegment() && row.getFirstSeen() >= event.getFirstSeen())
                             .mapToDouble(Event::getFirstSeen).min().orElse(end);
                 }
-                result.add(new VideoInterval(original.getSource(), Math.max(original.getEvidence().getContextStart(), onset),
-                        Math.min(original.getEvidence().getContextEnd(), end + PROCESS_MARGIN_SECONDS)));
+                result.add(new VideoInterval(original.getSource(), Math.max(bounds.getSecondFromVideoStart(), onset),
+                        Math.min(bounds.getSecondToVideoEnd(), end + PROCESS_MARGIN_SECONDS)));
             }
         }
         HighlightFocus focus = original.getFocus();
         if (focus != null) {
             result.add(new VideoInterval(original.getSource(), focus.getFrom(), focus.getTo()));
         }
-        appendDamageIntervals(original, result);
+        appendDamageIntervals(original, result, bounds.getSecondFromVideoStart());
         return Collections.unmodifiableList(result);
     }
 
     /** 没有战果的受击同样属于动作过程，连续生命观测提供前置交手及结果余量。 */
-    private static void appendDamageIntervals(HighlightClipReview original, List<VideoInterval> result) {
+    private static void appendDamageIntervals(HighlightClipReview original, List<VideoInterval> result, double earliest) {
         HighlightEvidence.LifeObservation previous = null;
         List<HighlightEvidence.LifeObservation> observations = new ArrayList<>(original.getEvidence().getLifeObservations());
         observations.sort(Comparator.comparingDouble(HighlightEvidence.LifeObservation::getPts));
@@ -149,7 +167,7 @@ public final class HighlightEditPlan {
             if (nearby && (current.getHealth() < previous.getHealth() || current.isDead())
                     && current.getPts() >= original.getStart() && current.getPts() <= original.getEnd()) {
                 result.add(new VideoInterval(original.getSource(),
-                        Math.max(original.getEvidence().getContextStart(), current.getPts() - DAMAGE_CONTEXT_SECONDS),
+                        Math.max(earliest, current.getPts() - DAMAGE_CONTEXT_SECONDS),
                         Math.min(original.getEnd(), current.getPts() + PROCESS_MARGIN_SECONDS)));
             }
             previous = current;

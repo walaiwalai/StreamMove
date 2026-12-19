@@ -11,7 +11,12 @@ import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
 import com.sh.engine.model.Streamer;
 import com.sh.engine.model.StreamerInfoHolder;
+import com.sh.engine.model.ffmpeg.MediaCmd;
+import com.sh.engine.processor.plugin.TsToMP4TransferPlugin;
 import com.sh.engine.processor.plugin.VideoMetaDetectPlugin;
+import com.sh.engine.service.VideoMergeService;
+import com.sh.engine.service.impl.VideoMergeServiceImpl;
+import com.sh.message.service.MsgSendService;
 import com.sh.engine.processor.plugin.VideoProcessPlugin;
 import org.junit.Rule;
 import org.junit.Test;
@@ -19,6 +24,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Arrays;
 import java.util.List;
@@ -52,6 +58,45 @@ public class WorkProcessStageProcessorTest {
         assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT),
                 Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType()),
                 Arrays.asList("P01.mp4", "highlight.mp4"), Arrays.asList("P01.mp4", "highlight.mp4"));
+    }
+
+    @Test public void failedTransferKeepsSourceAndDefersRecording() throws Exception {
+        File source = temporary.newFile("P01.ts");
+        TsToMP4TransferPlugin plugin = new TsToMP4TransferPlugin();
+        setField(plugin, "videoMergeService", mock(VideoMergeService.class));
+        setField(plugin, "msgSendService", mock(MsgSendService.class));
+        assertFalse(plugin.process(temporary.getRoot().toString()));
+        assertTrue(source.isFile());
+    }
+
+    @Test public void tsTransferPublishesOnlyCompletedMediaWithLiteralPath() throws Exception {
+        File source = new File(temporary.getRoot(), "P01 $HOME.ts");
+        File target = new File(temporary.getRoot(), "P01 $HOME.mp4");
+        MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=c=blue:s=160x90:r=10:d=2", "-c:v", "libx264", source.toString());
+        VideoMergeService service = new VideoMergeServiceImpl();
+        assertTrue(service.ts2Mp4(source));
+        assertEquals(2, MediaCmd.duration(target), .05);
+        File broken = temporary.newFile("P02.ts");
+        try { assertFalse(service.ts2Mp4(broken)); }
+        catch (StreamerRecordException expected) { assertEquals(ErrorEnum.CMD_EXIT_CODE_UN_NORMAL, expected.getErrorEnum()); }
+        assertTrue(broken.exists());
+        assertEquals(3, temporary.getRoot().list().length);
+    }
+
+    @Test public void recordingProbeUsesLiteralPathsAndOrdersSegments() throws Exception {
+        File directory = temporary.newFolder("2026-01-01-12-00-00");
+        new FileStatusModel().writeSelfToFile(directory.toString());
+        for (String name : Arrays.asList("P02.mp4", "P01 $HOME.mp4")) {
+            MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=blue:s=160x90:r=10:d=2", "-c:v", "libx264", new File(directory, name).toString());
+        }
+        assertTrue(new VideoMetaDetectPlugin().process(directory.toString()));
+        FileStatusModel status = FileStatusModel.loadFromFile(directory.toString());
+        FileStatusModel.VideoMetaInfo first = status.getMetaMap().get("P01 $HOME.mp4");
+        assertEquals(160, first.getWidth());
+        assertEquals(2, first.getDurationSecond());
+        assertEquals(first.getRecordEndTimeStamp(), status.getMetaMap().get("P02.mp4").getRecordStartTimeStamp());
     }
 
     @Test public void interruptedProbeNeverDeletesRecordedSegments() throws Exception {
@@ -105,6 +150,36 @@ public class WorkProcessStageProcessorTest {
             processor.process(context);
             assertEquals(Collections.singleton(ready.toString()), context.getProcessedRecordFiles().keySet());
             assertFalse(FileStatusModel.loadFromFile(deferred.toString()).isFinishedPlugin(name));
+        } finally {
+            StreamerInfoHolder.clear();
+            setField(ConfigFetcher.class, "name2StreamerMap", previous);
+        }
+    }
+
+    @Test public void unreadableProgressDoesNotBlockAnotherRecordingOrResetProgress() throws Exception {
+        File broken = temporary.newFolder();
+        File ready = temporary.newFolder();
+        File progress = new File(broken, "fileStatus.json");
+        byte[] truncated = "{\"finishedPlatforms\":[".getBytes(StandardCharsets.UTF_8);
+        Files.write(progress.toPath(), truncated);
+        new FileStatusModel().writeSelfToFile(ready.toString());
+        File video = new File(ready, "P01.mp4");
+        Files.write(video.toPath(), new byte[]{1});
+        WorkProcessStageProcessor processor = new WorkProcessStageProcessor();
+        setField(processor, "statusManager", new StatusManager());
+        Streamer streamer = new Streamer();
+        streamer.setName("test");
+        streamer.setRecordPaths(Arrays.asList(broken.toString(), ready.toString()));
+        Object previous = getField(ConfigFetcher.class, "name2StreamerMap");
+        try {
+            setField(ConfigFetcher.class, "name2StreamerMap", Collections.singletonMap("test",
+                    StreamerConfig.builder().name("test").build()));
+            StreamerInfoHolder.addStreamer(streamer);
+            RecordContext context = new RecordContext();
+            processor.processInternal(context);
+            assertEquals(Collections.singletonMap(ready.toString(), Collections.singletonList(video)),
+                    context.getProcessedRecordFiles());
+            assertArrayEquals(truncated, Files.readAllBytes(progress.toPath()));
         } finally {
             StreamerInfoHolder.clear();
             setField(ConfigFetcher.class, "name2StreamerMap", previous);

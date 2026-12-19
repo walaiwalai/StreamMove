@@ -131,8 +131,8 @@ public class HighlightJob {
 
         /** 每批独占命名空间；本地名称不能越出 inputs 目录。 */
         public void validate(String jobId) {
-            if (key == null || !key.startsWith("candidates/" + jobId + "/") || key.contains("..")
-                    || filename == null || !filename.matches("[a-zA-Z0-9_.-]+") || filename.contains("..")
+            if (key == null || !key.equals("candidates/" + jobId + "/" + filename) || key.contains("..")
+                    || filename == null || !filename.matches("[a-zA-Z0-9_.-]+")
                     || bytes <= 0 || sha256 == null || !sha256.matches("[a-f0-9]{64}")) {
                 throw new IllegalArgumentException("Invalid highlight object reference");
             }

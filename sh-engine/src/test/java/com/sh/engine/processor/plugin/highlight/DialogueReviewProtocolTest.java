@@ -145,6 +145,91 @@ public class DialogueReviewProtocolTest {
         }
     }
 
+    @Test public void unrelatedConversationStillSkipsAnInterveningGameResult() throws Exception {
+        Event death = RemoteHighlightRules.event("loss", "self", "target", 12, 11);
+        death.setDeltaDeaths(1);
+        death.setEligible(false);
+        HighlightClipReview clip = review(Collections.singletonList(death), 12, false);
+        assertTrue(clip.isAccepted());
+        assertEquals(2, clip.getOutputIntervals().size());
+        assertEquals(0, clip.outputEvidence().getObservedSelfDeaths());
+    }
+
+    @Test public void textOnlyProposalCannotInventAFrameToChangeDetailSampling() throws Exception {
+        JSONObject response = reply("line-002", "line-004");
+        response.getJSONArray("reviews").getJSONObject(0).put("gameFrameId", "frame-00001");
+        reject(protocol(evidence()), response);
+        HighlightEvidence facts = evidence();
+        Decision detail = protocol(facts).decodeDetail(response);
+        Map<String, ImageEvidence> images = Collections.singletonMap("context", new ImageEvidence(3, "image", "digest"));
+        try {
+            new HighlightClipReview(new File("fixture.mp4"), detail, facts, images, "dialogue-001");
+            fail("Unseen frame accepted");
+        } catch (IOException expected) { assertTrue(expected.getMessage().contains("unknown evidence image")); }
+    }
+
+    @Test public void eachResultOffersOnlyLaterLinesWithoutDroppingTheOverlappingSpeech() {
+        Event first = RemoteHighlightRules.event("loss", "self", "target", 8.05, 7);
+        first.setDeltaDeaths(1);
+        Event last = RemoteHighlightRules.event("loss", "self", "target", 20, 19);
+        last.setDeltaDeaths(1);
+        HighlightEvidence facts = new HighlightEvidence(Arrays.asList(first, last), Collections.emptyList());
+        facts.attachMedia(30, "fixture", evidence().getAsr(), Collections.emptyList());
+        Map<String, ImageEvidence> images = new LinkedHashMap<>();
+        images.put("early", new ImageEvidence(8.05, "image", "digest"));
+        images.put("late", new ImageEvidence(20, "image", "digest"));
+        String prompt = protocol(facts).detailPrompt(images);
+        assertTrue(prompt.contains("gameFrameId=early 可选payoffId=[line-004]"));
+        assertTrue(prompt.contains("gameFrameId=late 可选payoffId=[]"));
+        assertTrue(prompt.contains("喝口水"));
+        first.setFirstSeen(12);
+        images.put("early", new ImageEvidence(12, "image", "digest"));
+        images.remove("late");
+        assertFalse(protocol(facts).detailPrompt(images).contains("可选payoffId"));
+    }
+
+    @Test public void aHudGapOverTheSetupCannotProveTheDeathCameAfterIt() throws Exception {
+        Event loss = RemoteHighlightRules.event("loss", "self", "target", 12, 1);
+        loss.setDeltaDeaths(1);
+        loss.setEligible(false);
+        assertFalse(review(Collections.singletonList(loss), 12, true).isAccepted());
+        loss.setLastAbsent(5);
+        assertTrue(review(Collections.singletonList(loss), 12, true).isAccepted());
+    }
+
+    @Test public void anEventNeedsAnExactSelfFrameBetweenTheOriginalLinesInOneGame() throws Exception {
+        Event loss = RemoteHighlightRules.event("loss", "self", "target", 12, 11);
+        loss.setDeltaDeaths(1);
+        Event reset = RemoteHighlightRules.event("boundary", "unknown", "game", 6, 6);
+        assertFalse(review(Arrays.asList(reset, loss), 12, true).isAccepted());
+        Event later = RemoteHighlightRules.event("boundary", "unknown", "game", 27, 27);
+        assertTrue(review(Arrays.asList(loss, later), 12, true).isAccepted());
+        assertFalse(review(Collections.singletonList(loss), 11, true).isAccepted());
+        loss.setActor("teammate");
+        assertFalse(review(Collections.singletonList(loss), 12, true).isAccepted());
+        loss.setActor("self");
+        for (int at : new int[]{1, 4, 20, 22}) {
+            loss.setFirstSeen(at);
+            assertFalse(review(Collections.singletonList(loss), at, true).isAccepted());
+        }
+    }
+
+    private HighlightClipReview review(List<Event> events, double at, boolean linked) throws IOException {
+        HighlightEvidence facts = new HighlightEvidence(events, Collections.emptyList());
+        facts.attachMedia(30, "fixture", evidence().getAsr(), Collections.emptyList());
+        JSONObject response = reply("line-002", "line-004");
+        if (linked) {
+            facts.getAsr().get(1).setText("我躲在这里谁也找不到");
+            facts.getAsr().get(3).setText("这么快就把我送走了");
+            response.getJSONArray("reviews").getJSONObject(0).put("gameFrameId", "event");
+        }
+        Map<String, ImageEvidence> images = new LinkedHashMap<>();
+        images.put("setup", new ImageEvidence(3, "image", "digest"));
+        images.put("event", new ImageEvidence(at, "event", "digest"));
+        return new HighlightClipReview(new File("fixture.mp4"), protocol(facts).decodeDetail(response),
+                facts, images, "dialogue-001");
+    }
+
     private HighlightEvidence evidence() {
         HighlightEvidence evidence = new HighlightEvidence(Collections.emptyList(), Collections.emptyList());
         evidence.attachMedia(30, "fixture", Arrays.asList(

@@ -179,24 +179,18 @@ public class BiliWebUploader extends Uploader {
     /**
      * 获取要上传的视频
      *
-     * @param recordPath 文件地址
+     * @param request 处理阶段交付的有序媒体
      * @return 要上传的视频
      */
     private List<File> fetchUploadVideos(UploadRequest request) {
         String recordPath = request.getRecordPath();
         long videoPartLimitSize = commonParamCache.getInt(CommonParamKey.VIDEO_PART_LIMIT_SIZE, 0) * 1024L * 1024L;
 
-        // 遍历本地的录制文件（支持所有媒体格式）
+        // 只将精彩成片置顶，转码或重写分片不会改变处理阶段的顺序。
         List<File> allVideos = request.getVideos()
                 .stream()
-                .sorted(Comparator.comparingLong(f -> {
-                    if (f.getName().equals(RecordConstant.HL_VIDEO)) {
-                        // 精彩剪辑放最前面
-                        return 1L;
-                    }
-                    return f.lastModified();
-                }))
                 .filter(file -> FileUtil.size(file) >= videoPartLimitSize)
+                .sorted(Comparator.comparing(file -> !RecordConstant.HL_VIDEO.equals(file.getName())))
                 .collect(Collectors.toList());
 
 

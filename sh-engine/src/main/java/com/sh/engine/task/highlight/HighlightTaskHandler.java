@@ -69,7 +69,12 @@ public class HighlightTaskHandler {
             if (!expired) { throw error; }
             return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted local progress is unreadable");
         }
-        long failedAt = status.getEarliestPostFailureTime(job.getPublication().getPlatforms());
+        List<String> platforms = job.getPublication().getPlatforms();
+        // 最后一个平台成功后会清除失败时间，回执落盘前重启也要优先恢复已完成结果。
+        if (!platforms.isEmpty() && status.getFinishedPlatforms().containsAll(platforms)) {
+            return task.finish(HighlightReceipt.Outcome.PUBLISHED, "Publication completed");
+        }
+        long failedAt = status.getEarliestPostFailureTime(platforms);
         if (expired && failedAt <= 0) {
             return task.finish(HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
         }
@@ -119,9 +124,8 @@ public class HighlightTaskHandler {
         HighlightReceipt receipt = HighlightReceipt.pending(job);
         Path directory = localFiles.directory(job.getJobId(), job.getRecordedAt());
         Path descriptor = directory.resolve(TaskLocalFiles.INPUT);
-        Path pending = directory.resolve(TaskLocalFiles.PENDING_INPUT);
-        if (Files.isRegularFile(descriptor) || Files.isRegularFile(pending)) {
-            validateDescriptor(job, Files.isRegularFile(descriptor) ? descriptor : pending);
+        if (Files.isRegularFile(descriptor)) {
+            validateDescriptor(job, descriptor);
             if (!Files.isRegularFile(directory.resolve(RecordConstant.HL_VIDEO)) && !validInputs(job, directory)) {
                 return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Pending local input was lost");
             }
@@ -253,7 +257,7 @@ public class HighlightTaskHandler {
             if (status(directory).isFinishPost(platform)) { continue; }
             UploadRequest request = new UploadRequest(directory.toString(), Collections.singletonList(output),
                     UploaderFactory.videoMetadata(platform, title, plan.getDescription(), plan.getTags(), plan.getLocation()), plan.getRenameSuffix(), job.getStreamerName());
-            if (!UploaderFactory.publish(platform, request)) { completed = false; }
+            if (UploaderFactory.publish(platform, request) != UploaderFactory.PublicationResult.SUCCESS) { completed = false; }
         }
         if (!completed) { throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR, "Highlight publication incomplete"); }
     }
@@ -261,7 +265,9 @@ public class HighlightTaskHandler {
     /** 进度只能在首次接管时创建，读取失败不得重置成功平台。 */
     private FileStatusModel status(Path directory) throws IOException {
         FileStatusModel status = FileStatusModel.loadFromFile(directory.toString());
-        if (status == null) { throw new IOException("Invalid local publication state"); }
+        if (status == null || status.getFinishedPlatforms() == null) {
+            throw new IOException("Invalid local publication state");
+        }
         return status;
     }
     @Getter
