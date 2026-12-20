@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.DateTimeException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -30,10 +31,14 @@ public final class DanmakuCandidateRecall {
 
     private DanmakuCandidateRecall() {}
 
-    /** 仅解析一次整场弹幕，热度与成片证据共用唯一的整场媒体时间。 */
+    /** 只读一次整场弹幕。即使没有可靠时钟，也要读完并校验行结构，避免对时失败掩盖文件错误。 */
     public static List<ChatLine> read(File file, List<SeiMediaClock.Source> sources, Long sessionStart) throws IOException {
-        if (!file.isFile() || file.length() > MAX_DANMAKU_BYTES) {
-            throw new IOException("Invalid danmaku text size or file");
+        if (!file.isFile() || Files.size(file.toPath()) > MAX_DANMAKU_BYTES) {
+            throw new IOException("Invalid danmaku text size or file: " + file);
+        }
+        DateTimeException clockError = null;
+        if (sessionStart == null && sources.stream().allMatch(source -> source.getAnchors().isEmpty())) {
+            clockError = new DateTimeException("Recording session identity is unavailable for chat binding");
         }
         double duration = sources.stream().mapToDouble(SeiMediaClock.Source::getDuration).sum();
         List<ChatLine> rows = new ArrayList<>();
@@ -45,10 +50,14 @@ public final class DanmakuCandidateRecall {
                 count++;
                 String[] fields = line.split("__SEP__", 4);
                 if (fields.length != 4) { throw new IOException("Invalid recorder danmaku row"); }
-                double second = Double.parseDouble(fields[0]);
-                long wall = Math.multiplyExact(Long.parseLong(fields[1]), 1000L);
-                if (!Double.isFinite(second)) { throw new IOException("Non-finite danmaku timestamp"); }
-                Double time = sessionStart == null ? locate(sources, wall) : relative(second, wall, sessionStart, duration);
+                if (clockError != null) { continue; }
+                Double time;
+                try {
+                    time = timestamp(fields, sources, sessionStart, duration);
+                } catch (DateTimeException error) {
+                    clockError = error;
+                    continue;
+                }
                 if (time == null) { continue; }
                 ChatLine row = new ChatLine();
                 row.setTimeBasis(sessionStart == null ? ChatTimeBasis.SEI : ChatTimeBasis.RECORDER_RELATIVE);
@@ -56,21 +65,30 @@ public final class DanmakuCandidateRecall {
                 row.setText(fields[2]);
                 rows.add(row);
             }
-        } catch (NumberFormatException | ArithmeticException error) {
-            throw new IOException("Invalid recorder danmaku timestamp", error);
         }
+        if (clockError != null) { throw new IOException(clockError); }
         if (sessionStart == null && count > 0 && rows.isEmpty()) {
-            throw new IOException("No danmaku row maps to a reliable media clock interval");
+            throw new IOException(new DateTimeException("No danmaku row maps to a reliable media clock interval"));
         }
         log.info("Danmaku clock coverage, file: {}, rows: {}, mapped: {}", file, count, rows.size());
         return rows;
     }
 
-    /** 延迟关闭的录制器可能在录像结束后仍有消息，错场或非法时间必须拒绝。 */
-    private static Double relative(double second, long wall, long session, double duration) throws IOException {
+    /** 优先使用 SEI；录制相对时间允许延迟关闭，但错场或非法时间必须拒绝。 */
+    private static Double timestamp(String[] fields, List<SeiMediaClock.Source> sources, Long session, double duration) {
+        double second;
+        long wall;
+        try {
+            second = Double.parseDouble(fields[0]);
+            wall = Math.multiplyExact(Long.parseLong(fields[1]), 1000L);
+        } catch (NumberFormatException | ArithmeticException error) {
+            throw new DateTimeException("Invalid recorder danmaku timestamp", error);
+        }
+        if (!Double.isFinite(second)) { throw new DateTimeException("Non-finite danmaku timestamp"); }
+        if (session == null) { return locate(sources, wall); }
         if (second < 0 || second > duration + RECORDER_CLOSE_TAIL_SECONDS
                 || Math.abs(wall - second * 1000 - session) > SESSION_MATCH_TOLERANCE_MILLIS) {
-            throw new IOException("Invalid recorder-relative timeline");
+            throw new DateTimeException("Invalid recorder-relative timeline");
         }
         return second < duration ? second : null;
     }

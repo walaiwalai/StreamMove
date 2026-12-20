@@ -4,9 +4,13 @@ import com.sh.config.exception.StreamerRecordException;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.ffmpeg.MediaCmd;
 import com.sh.engine.model.highlight.core.GameFrameDetection.ValorantFrameDetection;
+import com.sh.engine.model.highlight.core.GameFrameDetection.LolFrameDetection;
+import com.sh.engine.model.highlight.core.GameFrameDetection.HealthBar;
+import com.sh.engine.model.highlight.core.GameFrameDetection.HealthBars;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
 import com.sh.engine.model.highlight.core.HighlightProcessContext;
 import com.sh.engine.service.OcrService;
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -18,7 +22,9 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -128,7 +134,80 @@ public class HighlightTimelineProviderTest {
         assertFalse(new File(context.getWorkDirectory(), "P05.mp4.ocr.json").exists());
     }
 
+    @Test public void quietCounterKillSurvivesAnUnrelatedChatPeak() throws Exception {
+        File part = temporary.newFile("P01.mp4");
+        MediaCmd.command("ffmpeg", "-y", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=96x64:rate=1:duration=200", "-c:v", "libx264", "-g", "4", "-sc_threshold", "0", part.toString());
+        HighlightProcessContext recording = new HighlightProcessContext(part.getParent(),
+                Collections.singletonList(part), temporary.newFolder());
+        List<SeiMediaClock.Source> sources = Collections.singletonList(new SeiMediaClock.Source(part, 200, 0,
+                Arrays.asList(new SeiMediaClock.Anchor(0, 1796010000000L), new SeiMediaClock.Anchor(200, 1796010200000L))));
+        File chat = temporary.newFile("damaku.txt");
+        Files.write(chat.toPath(), Arrays.asList("120__SEP__1796010120__SEP__a__SEP__fff",
+                "120__SEP__1796010120__SEP__b__SEP__fff", "120__SEP__1796010120__SEP__c__SEP__fff"));
+
+        // 按图片匹配时间，避免两个 OCR 线程的执行顺序改变战斗证据。
+        Map<Integer, Double> timestamps = new HashMap<>();
+        new FfmpegFrameExtractor().streamKeyFrames(part, 4, "null", 10, frame ->
+                timestamps.put(Arrays.hashCode(frame.getJpegData()), frame.getTimestampSeconds()));
+        assertEquals(50, timestamps.size());
+        when(ocr.detectFrames(eq(HighlightGame.LOL), anyList())).thenAnswer(call -> {
+            List<byte[]> images = call.getArgument(1);
+            return Collections.singletonList(counterKill(timestamps.get(Arrays.hashCode(images.get(0)))));
+        });
+        CandidateRecallPlanner planner = new CandidateRecallPlanner();
+        HighlightTimelineProvider provider = provider();
+        List<Frame> frames = provider.scan(recording, HighlightGame.LOL, sources);
+        List<CandidateRecallPlanner.Window> windows = planner.recall(recording, sources, frames, HighlightGame.LOL, null);
+        assertEquals(1, windows.size());
+        assertEquals(32, windows.get(0).getAnchor(), 0);
+        assertTrue(windows.get(0).getStart() <= 24 && windows.get(0).getEnd() > 32);
+        assertEquals(50, frames.size());
+        // 错场弹幕必须被丢弃，已缓存的画面仍能独立召回同一次反杀。
+        Files.write(chat.toPath(), Collections.singletonList("120__SEP__1796096520__SEP__other__SEP__fff"));
+        List<Frame> cached = provider.scan(recording, HighlightGame.LOL, sources);
+        assertEquals(50, cached.size());
+        List<CandidateRecallPlanner.Window> fallback = planner.recall(recording, sources, cached, HighlightGame.LOL, null);
+        assertEquals(1, fallback.size());
+        assertEquals(32, fallback.get(0).getAnchor(), 0);
+        verify(ocr, times(50)).detectFrames(eq(HighlightGame.LOL), anyList());
+    }
+
+    /** 24、28 秒只有 15% 血量且面临两名敌人，32 秒完成一次击杀并存活。 */
+    private LolFrameDetection counterKill(double time) {
+        boolean fighting = time >= 24 && time < 32;
+        LolFrameDetection row = new LolFrameDetection();
+        row.setGame(HighlightGame.LOL);
+        row.setWidth(96);
+        row.setHeight(64);
+        row.setKills(time < 32 ? 0 : 1);
+        row.setDeaths(0);
+        row.setAssists(0);
+        row.setKillFeed(Collections.emptyList());
+        row.setMaxHealth(100);
+        row.setHealth(fighting ? 15 : time >= 32 ? 20 : 25);
+        HealthBars bars = new HealthBars();
+        bars.setSelf(bar(45, row.getHealth() / 100.0));
+        bars.setAllies(Collections.emptyList());
+        bars.setEnemies(fighting ? Arrays.asList(bar(50, .8), bar(35, .8)) : Collections.emptyList());
+        row.setHealthBars(bars);
+        return row;
+    }
+
+    private HealthBar bar(int x, double health) {
+        HealthBar bar = new HealthBar();
+        bar.setX(x);
+        bar.setY(30);
+        bar.setHealthRatio(health);
+        return bar;
+    }
+
     private List<Frame> scan() throws Exception {
+        return provider().scan(context, HighlightGame.VALORANT, Collections.singletonList(
+                new SeiMediaClock.Source(video, 26, 0, Collections.emptyList())));
+    }
+
+    private HighlightTimelineProvider provider() throws Exception {
         HighlightTimelineProvider provider = new HighlightTimelineProvider();
         Field client = HighlightTimelineProvider.class.getDeclaredField("ocrClient");
         client.setAccessible(true);
@@ -136,6 +215,6 @@ public class HighlightTimelineProviderTest {
         Field stream = HighlightTimelineProvider.class.getDeclaredField("frameStreamExtractor");
         stream.setAccessible(true);
         stream.set(provider, extractor);
-        return provider.scan(context, HighlightGame.VALORANT);
+        return provider;
     }
 }

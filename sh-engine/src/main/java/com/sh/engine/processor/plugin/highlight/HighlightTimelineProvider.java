@@ -11,7 +11,7 @@ import org.apache.commons.io.FileUtils;
 import java.nio.charset.StandardCharsets;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
-import com.sh.engine.model.ffmpeg.VideoDurationDetectCmd;
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.alibaba.fastjson.serializer.SerializerFeature;
 import com.sh.engine.model.highlight.core.HighlightProcessContext;
 import com.sh.engine.model.highlight.core.InMemoryVideoFrame;
@@ -62,10 +62,12 @@ public class HighlightTimelineProvider {
     @Resource
     private OcrService ocrClient;
 
-    /** 每个分片单独落盘，恢复时校验游戏、内容版本和文件身份。 */
-    public List<Frame> scan(HighlightProcessContext context, HighlightGame game) throws IOException {
+    /** 固定按 4 秒分桶。复用媒体时钟已读取的时长，缓存只依赖游戏和源文件。 */
+    List<Frame> scan(HighlightProcessContext context, HighlightGame game, List<SeiMediaClock.Source> sources)
+            throws IOException {
         List<Frame> timeline = new ArrayList<>();
-        for (File video : context.getSourceVideos()) {
+        for (SeiMediaClock.Source source : sources) {
+            File video = source.getVideo();
             File cache = new File(context.getWorkDirectory(), video.getName() + ".ocr.json");
             File partial = new File(context.getWorkDirectory(), video.getName() + ".ocr.partial");
             long size = video.length();
@@ -84,7 +86,7 @@ public class HighlightTimelineProvider {
                             GameFrameDetection.parse(game, sample.getString("detection"))));
                 }
             } else {
-                List<Frame> frames = recognizeFrames(video, detectDuration(video), game, progress);
+                List<Frame> frames = recognizeFrames(video, source.getDuration(), game, progress);
                 if (video.length() != size || video.lastModified() != modified) {
                     throw new IOException("Recording changed during OCR: " + video);
                 }
@@ -268,19 +270,7 @@ public class HighlightTimelineProvider {
         }
     }
 
-    private double detectDuration(File video) {
-        VideoDurationDetectCmd command = new VideoDurationDetectCmd(video.getAbsolutePath());
-        command.execute(100);
-        if (command.getDurationSeconds() <= 0) {
-            throw analysisError("cannot detect video duration: " + video, null);
-        }
-        return command.getDurationSeconds();
-    }
-
     private StreamerRecordException analysisError(String message, Throwable cause) {
-        if (cause == null) {
-            return new StreamerRecordException(ErrorEnum.HIGHLIGHT_ANALYSIS_ERROR, message);
-        }
         return new StreamerRecordException(ErrorEnum.HIGHLIGHT_ANALYSIS_ERROR, message, cause);
     }
 

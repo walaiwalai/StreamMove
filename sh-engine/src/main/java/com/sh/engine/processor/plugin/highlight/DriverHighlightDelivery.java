@@ -54,17 +54,17 @@ public class DriverHighlightDelivery {
             PublicationPlan publication = publication(config);
             publication.validate();
             queue.requireCapacity();
+            List<SeiMediaClock.Source> sources = clock.read(context.getSourceVideos());
             List<HighlightEvidence.Frame> frames;
             try {
-                frames = timeline.scan(context, game);
+                frames = timeline.scan(context, game, sources);
             } catch (IOException | RuntimeException error) {
                 if (Thread.currentThread().isInterrupted() || queue.isReady()) { throw error; }
                 log.info("Mac disconnected during scan, skipping highlights: {}", context.getRecordPath());
                 return true;
             }
-            List<SeiMediaClock.Source> sources = clock.read(context.getSourceVideos());
             List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames,
-                    RemoteHighlightRules.forGame(game, config.getHighlightGamePlayerName()));
+                    game, config.getHighlightGamePlayerName());
             if (windows.isEmpty()) { return true; }
             job = identity(context, config, game);
             job.setPublication(publication);

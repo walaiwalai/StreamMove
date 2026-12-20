@@ -42,7 +42,7 @@ public class DriverHighlightDeliveryTest {
                 Collections.singletonList(source), new File(directory, "work"));
         Files.createDirectories(context.getWorkDirectory().toPath());
         planner = mock(CandidateRecallPlanner.class);
-        when(planner.recall(eq(context), anyList(), anyList(), any())).thenReturn(Collections.singletonList(
+        when(planner.recall(eq(context), anyList(), anyList(), eq(HighlightGame.LOL), any())).thenReturn(Collections.singletonList(
                 new CandidateRecallPlanner.Window(0, 20, 1, "event")));
         cutter = mock(CandidateMediaCutter.class);
         HighlightJob.Candidate first = candidate("c001"), second = candidate("c002");
@@ -115,7 +115,7 @@ public class DriverHighlightDeliveryTest {
 
     @Test public void workerLostDuringScanSkipsWithoutSubmitting() throws Exception {
         when(queue.isReady()).thenReturn(true, false);
-        when(timeline.scan(context, HighlightGame.LOL)).thenThrow(new IOException("worker unavailable"));
+        when(timeline.scan(eq(context), eq(HighlightGame.LOL), anyList())).thenThrow(new IOException("worker unavailable"));
         assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
         verify(queue, never()).submit(any());
     }
@@ -173,8 +173,8 @@ public class DriverHighlightDeliveryTest {
         assertNull(saved.getCandidates().get(1).getVideo());
         assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
         verify(queue, times(1)).requireCapacity();
-        verify(timeline, times(1)).scan(context, HighlightGame.LOL);
-        verify(planner, times(1)).recall(eq(context), anyList(), anyList(), any());
+        verify(timeline, times(1)).scan(eq(context), eq(HighlightGame.LOL), anyList());
+        verify(planner, times(1)).recall(eq(context), anyList(), anyList(), eq(HighlightGame.LOL), any());
         verify(cutter, times(1)).cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList());
         verify(store, times(1)).upload(anyString(), argThat(file -> file != null && file.getName().equals("c001.mp4")));
         ArgumentCaptor<HighlightJob> submitted = ArgumentCaptor.forClass(HighlightJob.class);

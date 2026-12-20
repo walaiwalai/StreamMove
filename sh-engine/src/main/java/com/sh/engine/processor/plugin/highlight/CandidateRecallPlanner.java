@@ -11,11 +11,16 @@ import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.model.highlight.core.HighlightEvidence.ChatTimeBasis;
 import com.sh.engine.processor.plugin.highlight.analysis.*;
+import com.sh.engine.constant.HighlightGame;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
+import java.time.DateTimeException;
 import java.util.*;
 
 /** driver 只召回候选，合并在整场时间轴上执行，因此上下文可跨分片。 */
@@ -24,6 +29,7 @@ import java.util.*;
 public class CandidateRecallPlanner {
     private static final int[] KILL_POINTS = {0, 14, 34, 48, 58};
     private static final int MIN_SCORE = 24;
+    private static final int REACTION_SCORE = 12;
     private static final int MAX_WINDOW_SECONDS = 120;
     private static final int CANDIDATE_BUDGET_SECONDS = 600;
     private static final int CHAT_ONLY_SECONDS = 180;
@@ -34,18 +40,27 @@ public class CandidateRecallPlanner {
     private static final int OUTCOME_POINTS = 18;
     private static final int REACTION_TAIL_SECONDS = 5;
 
-    /** OCR 事件与可靠时钟内的弹幕热区合并，按显式总预算召回并保留原时间顺序。 */
-    public List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
-                               List<Frame> samples, RemoteHighlightRules rules) throws IOException {
+    /** 按断流分段召回，弹幕只解析一次。英雄联盟对时失败时仅使用游戏画面。 */
+    List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
+                        List<Frame> samples, HighlightGame game, String player) throws IOException {
         Files.createDirectories(context.getWorkDirectory().toPath());
+        RemoteHighlightRules rules = RemoteHighlightRules.forGame(game, player);
         List<Window> windows = new ArrayList<>();
         File chat = new File(context.getRecordPath(), "damaku.txt");
-        ChatTimeBasis alignment = !chat.isFile() ? ChatTimeBasis.NONE
+        ChatTimeBasis alignment = Files.notExists(chat.toPath(), LinkOption.NOFOLLOW_LINKS) ? ChatTimeBasis.NONE
                 : sources.stream().allMatch(source -> source.getAnchors().isEmpty())
                 ? ChatTimeBasis.RECORDER_RELATIVE : ChatTimeBasis.SEI;
-        Long session = alignment == ChatTimeBasis.RECORDER_RELATIVE ? recorderSessionStart(context) : null;
-        List<HighlightEvidence.ChatLine> rows = alignment == ChatTimeBasis.NONE
-                ? Collections.emptyList() : DanmakuCandidateRecall.read(chat, sources, session);
+        List<HighlightEvidence.ChatLine> rows = Collections.emptyList();
+        if (alignment != ChatTimeBasis.NONE) {
+            try {
+                Long session = alignment == ChatTimeBasis.RECORDER_RELATIVE ? recorderSessionStart(context) : null;
+                rows = DanmakuCandidateRecall.read(chat, sources, session);
+            } catch (IOException error) {
+                if (game != HighlightGame.LOL || !(error.getCause() instanceof DateTimeException)) { throw error; }
+                log.warn("Ignoring unaligned chat for game-only recall: {}, reason: {}", chat, error.getMessage());
+                alignment = ChatTimeBasis.NONE;
+            }
+        }
         List<Frame> frames = new ArrayList<>();
         SortedSet<Double> cuts = new TreeSet<>();
         double offset = 0;
@@ -82,21 +97,21 @@ public class CandidateRecallPlanner {
         return selected;
     }
 
-    /** 仅接受从 P01 开始的完整录制分片，不能给任意下载或截取素材套用会话起点。 */
-    private long recorderSessionStart(HighlightProcessContext context) throws IOException {
+    /** 只有从 P01 开始的完整录制分片且日期有效时才返回会话起点，否则缺少可靠时钟。 */
+    private Long recorderSessionStart(HighlightProcessContext context) {
         int index = 1;
         for (File video : context.getSourceVideos()) {
             if (!video.getName().matches("(?i)P[0-9]+\\.mp4")
                     || VideoFileUtil.getVideoIndex(video) != index++) {
-                throw new IOException("Recorder-relative alignment requires complete ordered P segments");
+                return null;
             }
         }
-        try {
-            return DateUtil.covertStr2Date(new File(context.getRecordPath()).getName(),
-                    DateUtil.YYYY_MM_DD_HH_MM_SS_V2).getTime();
-        } catch (IllegalArgumentException error) {
-            throw new IOException("Recording session identity is unavailable for chat binding", error);
-        }
+        String name = new File(context.getRecordPath()).getName();
+        SimpleDateFormat format = new SimpleDateFormat(DateUtil.YYYY_MM_DD_HH_MM_SS_V2);
+        format.setLenient(false);
+        ParsePosition position = new ParsePosition(0);
+        Date start = format.parse(name, position);
+        return start != null && position.getIndex() == name.length() ? start.getTime() : null;
     }
 
     /** 只传交付区间的弹幕，换算为候选内时间。 */
@@ -175,7 +190,7 @@ public class CandidateRecallPlanner {
         if (game == 0 || game + chat < MIN_SCORE) { return; }
         double from = Math.max(start, a - LEAD_SECONDS);
         double to = b + GAME_TAIL_SECONDS;
-        if (chat >= 12) {
+        if (chat >= REACTION_SCORE) {
             double initialEnd = Math.max(to, peak.getSecond() + REACTION_TAIL_SECONDS);
             to = peaks.stream().filter(later -> later.getScore() >= DanmakuCandidateRecall.STRONG_REACTION
                             && later.getSecond() > initialEnd && later.getSecond() <= initialEnd + 40
@@ -187,7 +202,7 @@ public class CandidateRecallPlanner {
         window.segmentStart = start;
         window.gameScore = game;
         for (Event event : recent) { window.events.add(event.getFirstSeen()); }
-        if (chat >= 12) { window.reactions.add(Math.min(end, peak.getSecond())); }
+        if (chat >= REACTION_SCORE) { window.reactions.add(Math.min(end, peak.getSecond())); }
         windows.add(window);
     }
 

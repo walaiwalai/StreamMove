@@ -2,7 +2,6 @@ package com.sh.engine.processor.plugin.highlight;
 
 import com.sh.engine.model.highlight.core.GameFrameDetection.LolFrameDetection;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
-import com.sh.engine.processor.plugin.highlight.lol.LolRemoteHighlightRules;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -22,6 +21,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import com.sh.engine.model.highlight.core.HighlightProcessContext;
+import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 
 public class FfmpegFrameExtractorTest {
@@ -43,7 +43,7 @@ public class FfmpegFrameExtractorTest {
         }
         HighlightProcessContext context = new HighlightProcessContext(temporary.getRoot().toString(),
                 Collections.singletonList(video), temporary.newFolder());
-        List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, events, new LolRemoteHighlightRules());
+        List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, events, HighlightGame.LOL, null);
         Assert.assertTrue(windows.size() > 1);
         Assert.assertTrue(windows.stream().allMatch(window -> window.getEnd() - window.getStart() <= 120));
         FfmpegFrameExtractor extractor = new FfmpegFrameExtractor();
