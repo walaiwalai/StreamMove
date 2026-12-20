@@ -24,10 +24,13 @@ public class TaskLocalFilesTest {
             context.register(TaskLocalFiles.class);
             context.refresh();
             HighlightJob job = new HighlightJob();
-            job.setJobId("batch");
+            job.setJobId(String.join("", Collections.nCopies(64, "a")));
+            job.setProducerId("test");
+            job.setStreamerName("示例主播（测试）");
+            job.setCreatorName("公开昵称");
             job.setRecordedAt("2026-12-12-10-00-00");
-            assertEquals(recordings.resolve(".highlight-tasks/batch/2026-12-12-10-00-00"),
-                    context.getBean(TaskLocalFiles.class).directory(job.getJobId(), job.getRecordedAt()));
+            assertEquals(recordings.resolve("示例主播（测试）/2026-12-12-10-00-00"),
+                    context.getBean(TaskLocalFiles.class).directory(HighlightReceipt.pending(job)));
         }
     }
 

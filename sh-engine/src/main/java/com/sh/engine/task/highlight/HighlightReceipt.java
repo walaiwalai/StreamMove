@@ -8,6 +8,7 @@ public class HighlightReceipt {
     public enum Outcome { PUBLISHED, DELIVERED, HEADLINE_REJECTED, NO_HIGHLIGHT, INPUT_LOST, EXPIRED }
     private String jobId;
     private String producerId;
+    private String streamerName;
     private String recordedAt;
     private Outcome outcome;
     private String reason;
@@ -33,6 +34,7 @@ public class HighlightReceipt {
         HighlightReceipt receipt = new HighlightReceipt();
         receipt.jobId = job.getJobId();
         receipt.producerId = job.getProducerId();
+        receipt.streamerName = job.getStreamerName();
         receipt.recordedAt = job.getRecordedAt();
         return receipt;
     }

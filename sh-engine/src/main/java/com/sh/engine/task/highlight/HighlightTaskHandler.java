@@ -40,14 +40,13 @@ public class HighlightTaskHandler {
 
     /** 只读取已接管的本地输入，素材目录丢失时仍可凭独立回执报告结果。 */
     public HighlightReceipt handle(HighlightReceipt task) throws Exception {
-        task.validate(task.getJobId());
-        Path directory = localFiles.directory(task.getJobId(), task.getRecordedAt());
-        Path descriptor = directory.resolve(TaskLocalFiles.INPUT);
+        Path directory = localFiles.directory(task);
+        Path descriptor = localFiles.checkedDescriptor(directory, task);
         if (Files.notExists(descriptor)) {
             return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
         }
         File output = directory.resolve(RecordConstant.HL_VIDEO).toFile();
-        boolean expired = localFiles.expired(directory);
+        boolean expired = localFiles.expired(descriptor);
         if (expired && !output.isFile()) {
             return task.finish(HighlightReceipt.Outcome.EXPIRED, "Local review retention expired");
         }
@@ -58,7 +57,8 @@ public class HighlightTaskHandler {
             if (job == null) { throw new IOException("Empty highlight descriptor"); }
             job.validate();
             if (!task.getJobId().equals(job.getJobId()) || !task.getProducerId().equals(job.getProducerId())
-                    || !task.getRecordedAt().equals(job.getRecordedAt())) {
+                    || !task.getRecordedAt().equals(job.getRecordedAt())
+                    || (task.getStreamerName() != null && !task.getStreamerName().equals(job.getStreamerName()))) {
                 return task.finish(HighlightReceipt.Outcome.INPUT_LOST, "Local descriptor identity mismatch");
             }
             if (Files.notExists(directory.resolve("fileStatus.json"))) {
@@ -122,19 +122,28 @@ public class HighlightTaskHandler {
     public HighlightReceipt prepare(HighlightJob job) throws Exception {
         job.validate();
         HighlightReceipt receipt = HighlightReceipt.pending(job);
-        Path directory = localFiles.directory(job.getJobId(), job.getRecordedAt());
-        Path descriptor = directory.resolve(TaskLocalFiles.INPUT);
-        if (Files.isRegularFile(descriptor)) {
-            validateDescriptor(job, descriptor);
+        Path intake = localFiles.intake(job.getJobId());
+        Path record = localFiles.directory(receipt);
+        Path directory = Files.exists(record) ? record : localFiles.staging(receipt);
+        Path descriptor = localFiles.checkedDescriptor(directory, receipt);
+        Path legacy = directory.resolve(TaskLocalFiles.LEGACY_INPUT);
+        Path saved = !directory.equals(record) && Files.isRegularFile(legacy) ? legacy : descriptor;
+        if (Files.isRegularFile(saved)) {
+            validateDescriptor(job, saved);
+            if (saved.equals(legacy)) { Files.move(legacy, descriptor); }
             if (!Files.isRegularFile(directory.resolve(RecordConstant.HL_VIDEO)) && !validInputs(job, directory)) {
                 return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Pending local input was lost");
             }
         } else {
-            if (Files.exists(directory.resolve("fileStatus.json")) || Files.exists(localFiles.intake(job.getJobId()))) {
+            // 暂存仍在时，同名场次只表示提交受阻，不能把待接管素材判为丢失。
+            if (directory.equals(record) && (!Files.exists(intake) || Files.exists(localFiles.staging(receipt)))) {
+                throw new IOException("Recording directory already in use: " + directory);
+            }
+            if (Files.exists(intake) || Files.exists(directory.resolve("fileStatus.json"))) {
                 return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Accepted task descriptor was lost");
             }
             for (HighlightJob.Asset asset : job.assets()) { asset.validateDownload(); }
-            if (!downloadInputs(job, directory)) {
+            if (!downloadInputs(job, receipt)) {
                 return receipt.finish(HighlightReceipt.Outcome.INPUT_LOST, "Candidate input is unavailable");
             }
         }
@@ -143,7 +152,16 @@ public class HighlightTaskHandler {
         if (!Files.isRegularFile(descriptor)) { FileStoreUtil.saveAtomically(descriptor.toFile(), job); }
         File progress = directory.resolve("fileStatus.json").toFile();
         if (!progress.exists()) { FileStoreUtil.saveAtomically(progress, new FileStatusModel()); }
-        FileStoreUtil.saveAtomically(localFiles.intake(job.getJobId()).toFile(), receipt);
+        FileStoreUtil.saveAtomically(intake.toFile(), receipt);
+        if (!record.equals(directory)) {
+            // 下载期间主播目录或场次可能改变，移动前重新检查路径和占用。
+            if (Files.exists(localFiles.directory(receipt))) {
+                throw new IOException("Recording directory already in use: " + record);
+            }
+            Files.createDirectories(record.getParent());
+            Files.move(directory, record, StandardCopyOption.ATOMIC_MOVE);
+            FileStoreUtil.forceDirectory(record.getParent());
+        }
         queue.confirmTakeover(job);
         return receipt;
     }
@@ -166,7 +184,8 @@ public class HighlightTaskHandler {
     }
 
     /** 仅首次接管允许下载；中断后由下载器复用已经校验的文件。 */
-    private boolean downloadInputs(HighlightJob job, Path directory) throws Exception {
+    private boolean downloadInputs(HighlightJob job, HighlightReceipt receipt) throws Exception {
+        Path directory = localFiles.staging(receipt);
         Path inputs = directory.resolve(".highlight-work/inputs");
         long bytes = 0;
         for (HighlightJob.Asset asset : job.assets()) { bytes = Math.addExact(bytes, asset.getBytes()); }
@@ -175,17 +194,25 @@ public class HighlightTaskHandler {
         for (HighlightJob.Asset asset : job.assets()) {
             DiskSpaceGuard.writing(directory);
             Path target = inputs.resolve(asset.getFilename());
+            if (Files.isSymbolicLink(inputs) || Files.isSymbolicLink(target)
+                    || Files.isSymbolicLink(inputs.resolve(asset.getFilename() + ".part"))) {
+                throw new IOException("Refusing linked candidate download: " + target);
+            }
             if (asset.getDownloadExpiresAt() <= System.currentTimeMillis() && !CandidateDownloader.valid(asset, target)) {
                 if (mixed) { queue.refreshAsset(job, asset); }
                 queue.renewDownloads(job);
             }
-            if (downloader.download(asset, target)) { continue; }
+            boolean downloaded = downloader.download(asset, target);
+            // 下载期间暂存路径可能改变，逐项只检查路径，收齐后再核对整个目录。
+            localFiles.staging(receipt);
+            if (downloaded) { continue; }
             boolean expired = asset.getDownloadExpiresAt() <= System.currentTimeMillis();
             if (asset.viaUpos() || (expired && mixed)) { queue.refreshAsset(job, asset); }
             if (!expired) { return false; }
             queue.renewDownloads(job);
             throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Candidate authorization renewed; retry download");
         }
+        localFiles.checkedDescriptor(directory, receipt);
         for (HighlightJob.Candidate candidate : job.getCandidates()) {
             MediaCmd.validateClip(inputs.resolve(candidate.getVideo().getFilename()).toFile(), candidate.getDuration());
         }
@@ -244,9 +271,9 @@ public class HighlightTaskHandler {
         try (FileChannel channel = FileChannel.open(pending.toPath(), StandardOpenOption.WRITE)) {
             channel.force(true);
         }
-        FileStoreUtil.saveAtomically(directory.resolve(RecordConstant.RECORD_METADATA_DIRECTORY).resolve("edition.json").toFile(),
-                new EditionAudit(job.contentContext(), ranked, title));
-        reviewFiles.archiveAudits(work, directory.resolve(RecordConstant.RECORD_METADATA_DIRECTORY).resolve("review-audit.zip").toFile());
+        Path metadata = directory.resolve(RecordConstant.RECORD_METADATA_DIRECTORY);
+        FileStoreUtil.saveAtomically(metadata.resolve(TaskLocalFiles.EDITION).toFile(), new EditionAudit(job.contentContext(), ranked, title));
+        reviewFiles.archiveAudits(work, metadata.resolve(TaskLocalFiles.REVIEW_AUDIT).toFile());
         Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
         FileStoreUtil.forceDirectory(directory);
         return HighlightReceipt.Outcome.DELIVERED;
