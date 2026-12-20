@@ -1,6 +1,7 @@
 package com.sh.engine.task.highlight;
 
 import com.aliyun.oss.*;
+import com.sh.config.manager.CommonParamCache;
 import com.aliyun.oss.model.*;
 import com.sh.engine.service.impl.oss.AliyunOssUploadServiceImpl;
 import org.junit.Test;
@@ -30,6 +31,7 @@ public class CandidateObjectStoreTest {
         config.put("aliyun.oss.bucket", bucket);
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture", config));
+            context.getBeanFactory().registerSingleton("commonParamCache", mock(CommonParamCache.class));
             context.register(AliyunOssUploadServiceImpl.class, CandidateObjectStore.class);
             context.refresh();
             HighlightJob.Asset asset = new HighlightJob.Asset();

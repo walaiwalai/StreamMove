@@ -1,6 +1,11 @@
 package com.sh.engine.task.highlight;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
+import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.fastjson.JSON;
+import org.slf4j.LoggerFactory;
 import com.sh.config.utils.FileStoreUtil;
 import com.sh.engine.task.ComputeTaskWorkers;
 import org.junit.*;
@@ -193,6 +198,32 @@ public class HighlightTaskLifecycleTest {
         verify(handler, times(1)).prepare(any());
         verify(handler, times(1)).handle(any());
         verify(queue, times(1)).complete(any());
+    }
+
+    @Test public void malformedRequestCannotLogDownloadCredentials() throws Exception {
+        String id = job("e").getJobId();
+        String malformed = "{\"candidates\":[{\"video\":{\"uposAuth\":\"private-fixture\",!]";
+        when(requests.readAllMap()).thenReturn(Collections.singletonMap(id, malformed));
+        Logger logger = (Logger) LoggerFactory.getLogger(HighlightTaskLifecycle.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            tick();
+            await("receiving");
+            await("processing");
+            verify(requests, never()).remove(any(), any());
+            assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.get(0);
+            assertTrue(event.getFormattedMessage().contains(id));
+            assertFalse(event.getFormattedMessage().contains("private-fixture"));
+            if (event.getThrowableProxy() != null) {
+                assertFalse(ThrowableProxyUtil.asString(event.getThrowableProxy()).contains("private-fixture"));
+            }
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test public void failedIntakeKeepsRequestAndNeverStartsEditing() throws Exception {

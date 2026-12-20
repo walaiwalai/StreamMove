@@ -26,14 +26,10 @@ public class HttpInputs {
         return input;
     }
 
-    /** 响应在 read 或 download 的资源作用域内关闭。 */
-    private Response open(String url) throws IOException {
-        return client.newCall(new Request.Builder().url(parse(url)).build()).execute();
-    }
-
     /** 短计算输入允许不定长，写入调用方提供的流，不接管该流的生命周期。 */
     public void read(String url, OutputStream output) throws IOException {
-        try (Response response = open(url)) {
+        Request request = new Request.Builder().url(parse(url)).build();
+        try (Response response = client.newCall(request).execute()) {
             ResponseBody body = body(response);
             if (body.contentLength() > MAX_COMPUTE_INPUT_BYTES) { throw new IOException("Compute input exceeds size limit"); }
             copyBounded(body.byteStream(), output, MAX_COMPUTE_INPUT_BYTES, null);
@@ -42,7 +38,12 @@ public class HttpInputs {
 
     /** 按约定长度流式写入临时文件。只有资源明确不存在才返回 false，其他失败留给上层重试。 */
     public boolean download(String url, Path target, long expectedBytes) throws IOException {
-        try (Response response = open(url)) {
+        return downloadRequest(new Request.Builder().url(parse(url)).build(), target, expectedBytes);
+    }
+
+    /** 候选下载可携带已校验的临时请求头；沿用禁止跳转、流式限制和强制落盘。 */
+    public boolean downloadRequest(Request request, Path target, long expectedBytes) throws IOException {
+        try (Response response = client.newCall(request).execute()) {
             if (response.code() == 404 || response.code() == 410) { return false; }
             ResponseBody body = body(response);
             if (body.contentLength() >= 0 && body.contentLength() != expectedBytes) {

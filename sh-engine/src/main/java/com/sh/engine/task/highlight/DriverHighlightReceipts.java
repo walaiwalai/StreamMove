@@ -1,6 +1,7 @@
 package com.sh.engine.task.highlight;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONException;
 import com.sh.config.configuration.DriverMode;
 import com.sh.config.utils.ExecutorPoolUtil;
 import com.sh.message.service.MsgSendService;
@@ -11,6 +12,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import javax.annotation.*;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -35,6 +37,11 @@ public class DriverHighlightReceipts {
     private void poll() {
         transfers();
         receipts();
+        try {
+            store.cleanupOrphans(queue.requests().readAllKeySet());
+        } catch (IOException | RuntimeException error) {
+            log.warn("Candidate outbox cleanup deferred, producer: {}, errorType: {}", producerId, error.getClass().getName());
+        }
     }
 
     /** 独立处理有界控制消息；接管清理与地址重签均不依赖精剪完成。 */
@@ -60,7 +67,9 @@ public class DriverHighlightReceipts {
             if (!producerId.equals(takeover.getProducerId()) || !entry.getKey().equals(takeover.getKind() + ":" + jobId)) {
                 throw new IllegalArgumentException("Takeover identity mismatch");
             }
-            if (takeover.getKind() == HighlightTransfer.Kind.RENEW_DOWNLOADS) {
+            if (takeover.getKind() == HighlightTransfer.Kind.REFRESH_ASSET) {
+                refreshAsset(takeover);
+            } else if (takeover.getKind() == HighlightTransfer.Kind.RENEW_DOWNLOADS) {
                 store.authorize(takeover.getAssets());
                 queue.downloadsReady(takeover);
             } else {
@@ -69,9 +78,33 @@ public class DriverHighlightReceipts {
             transfers.remove(entry.getKey(), entry.getValue());
             log.info("Candidate transfer succeeded, taskId: {}, executionMillis: {}", jobId,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        } catch (JSONException error) {
+            // 刷新请求会读取带授权的原待办，解析异常不得回显消息正文。
+            log.error("Candidate transfer failed, taskId: {}, executionMillis: {}, errorType: {}", jobId,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), error.getClass().getName());
         } catch (Exception error) {
             log.error("Candidate transfer failed, taskId: {}, executionMillis: {}", jobId,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), error);
+        }
+    }
+
+    /** 只替换仍在等待、身份一致的素材。重复请求不复活已接管任务。 */
+    private void refreshAsset(HighlightTransfer transfer) throws IOException {
+        if (transfer.getAssets().size() != 1) { throw new IOException("Expected one candidate reference"); }
+        String id = transfer.getJobId();
+        RMap<String, String> requests = queue.requests();
+        String original = requests.get(id);
+        if (original == null) { return; }
+        HighlightJob job = JSON.parseObject(original, HighlightJob.class);
+        job.validate();
+        if (!producerId.equals(job.getProducerId()) || !id.equals(job.getJobId())) {
+            throw new IOException("Candidate refresh identity mismatch");
+        }
+        for (HighlightJob.Asset asset : job.assets()) {
+            if (!asset.equals(transfer.getAssets().get(0))) { continue; }
+            store.refresh(id, asset);
+            requests.replace(id, original, JSON.toJSONString(job));
+            return;
         }
     }
 

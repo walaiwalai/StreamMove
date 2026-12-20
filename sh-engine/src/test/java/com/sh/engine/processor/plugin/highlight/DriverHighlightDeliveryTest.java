@@ -192,6 +192,38 @@ public class DriverHighlightDeliveryTest {
         assertEquals("fixture player", wire.getGamePlayerName());
         assertEquals("neutral", wire.getStreamerName());
     }
+    @Test public void uposCredentialsStayOffDiskAndPendingDeliveryAvoidsDuplicateUpload() throws Exception {
+        doAnswer(call -> {
+            File file = call.getArgument(1);
+            HighlightJob.Asset asset = new HighlightJob.Asset();
+            asset.setFilename(file.getName());
+            asset.setKey("upos/" + call.getArgument(0) + "/" + file.getName());
+            asset.setBytes(1);
+            asset.setSha256(call.getArgument(0));
+            asset.setUposAuth("test-only-auth");
+            asset.setDownloadUrl("https://upos-test.bilivideo.com/fixture");
+            asset.setDownloadExpiresAt(Long.MAX_VALUE);
+            return asset;
+        }).when(store).upload(anyString(), any(File.class));
+        doNothing().when(store).authorize(anyList());
+        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
+        ArgumentCaptor<HighlightJob> sent = ArgumentCaptor.forClass(HighlightJob.class);
+        verify(queue).submit(sent.capture());
+        assertEquals("test-only-auth", sent.getValue().assets().get(0).getUposAuth());
+        String manifest = new String(Files.readAllBytes(context.getWorkDirectory().toPath().resolve("job.json")),
+                StandardCharsets.UTF_8);
+        assertFalse(manifest.contains("test-only-auth"));
+        assertFalse(manifest.contains("bilivideo.com"));
+        when(queue.pending(sent.getValue().getJobId())).thenReturn(true);
+        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
+        verify(store, times(2)).upload(anyString(), any(File.class));
+        verify(queue, times(1)).submit(any());
+        when(queue.pending(sent.getValue().getJobId())).thenReturn(false);
+        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
+        verify(store, times(2)).recoverVideo(anyString(), any(), any());
+        verify(store, times(2)).upload(anyString(), any(File.class));
+    }
+
     private HighlightJob.Candidate candidate(String id) {
         HighlightJob.Candidate candidate = new HighlightJob.Candidate();
         candidate.setCandidateId(id);

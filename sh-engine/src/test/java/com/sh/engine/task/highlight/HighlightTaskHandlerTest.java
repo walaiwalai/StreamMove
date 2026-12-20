@@ -80,6 +80,21 @@ public class HighlightTaskHandlerTest {
         });
     }
 
+    @Test public void uposFailureRequestsOnlyThatAssetAndNeverAcknowledgesIt() throws Exception {
+        HighlightJob.Asset video = job.assets().get(0);
+        video.setKey("upos/" + job.getJobId() + "/" + video.getFilename());
+        video.setVersionId(null);
+        video.setUposAuth("temp-token");
+        video.setDownloadUrl("https://upos-test.bilivideo.com/test");
+        doReturn(false).when(downloader).download(any(), any());
+        doThrow(new IllegalStateException("retry")).when(queue).refreshAsset(job, video);
+        try { handler.prepare(job); fail("failed video was accepted"); }
+        catch (IllegalStateException retry) { assertEquals("retry", retry.getMessage()); }
+        verify(queue).refreshAsset(job, video);
+        verify(queue, never()).confirmTakeover(any());
+        assertFalse(Files.exists(directory().resolve(TaskLocalFiles.INPUT)));
+    }
+
     @Test public void editingCannotDownloadOrAcknowledgeAnUnpreparedJob() throws Exception {
         assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
         verifyZeroInteractions(downloader, queue, reviewer, merger);

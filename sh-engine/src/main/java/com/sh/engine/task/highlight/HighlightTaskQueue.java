@@ -83,6 +83,26 @@ public class HighlightTaskQueue {
         return requests;
     }
 
+    /** 已入队的批次沿用原授权，不重复上传。 */
+    public boolean pending(String jobId) {
+        return requests.containsKey(jobId);
+    }
+
+    /** 避免 driver 已经换源后仍用轮询快照里的旧对象确认接管。 */
+    boolean refreshPending(HighlightJob job, String snapshot) {
+        if (job.assets().stream().noneMatch(HighlightJob.Asset::viaUpos)) { return false; }
+        return transfers(job.getProducerId()).containsKey(HighlightTransfer.Kind.REFRESH_ASSET + ":" + job.getJobId())
+                || !snapshot.equals(requests.get(job.getJobId()));
+    }
+
+    /** 混合批次每次只请求刷新当前不可下载的一项，接管前保留原待办。 */
+    void refreshAsset(HighlightJob job, HighlightJob.Asset failed) {
+        HighlightTransfer transfer = HighlightTransfer.of(job, HighlightTransfer.Kind.REFRESH_ASSET);
+        transfer.setAssets(Collections.singletonList(failed.reference()));
+        sendTransfer(transfer);
+        throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Candidate asset refresh pending");
+    }
+
     /** 回执通道满时保留本地结果，下次只重发通知。 */
     public void complete(HighlightReceipt receipt) {
         if (receipt.getOutcome() == null) { throw new IllegalArgumentException("Missing highlight outcome"); }
@@ -93,13 +113,13 @@ public class HighlightTaskQueue {
 
     /** 先让 driver 可以删除 OSS，下载请求由接收端在本地任务可恢复后移除。 */
     public void confirmTakeover(HighlightJob job) {
-        sendTransfer(job, HighlightTransfer.Kind.ACCEPTED);
+        sendTransfer(HighlightTransfer.of(job, HighlightTransfer.Kind.ACCEPTED));
     }
 
     /** 接管和续签各按批次去重，同一批次的两种消息互不覆盖。 */
-    private void sendTransfer(HighlightJob job, HighlightTransfer.Kind kind) {
-        HighlightTransfer transfer = HighlightTransfer.of(job, kind);
-        if (!enqueue(transfers(job.getProducerId()), kind + ":" + job.getJobId(), JSON.toJSONString(transfer))) {
+    private void sendTransfer(HighlightTransfer transfer) {
+        String key = transfer.getKind() + ":" + transfer.getJobId();
+        if (!enqueue(transfers(transfer.getProducerId()), key, JSON.toJSONString(transfer))) {
             throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Candidate transfer queue is full");
         }
     }
@@ -108,7 +128,7 @@ public class HighlightTaskQueue {
     public void renewDownloads(HighlightJob job) {
         String saved = computeRedissonClient.<String>getBucket(PREFIX + "downloads:" + job.getJobId(), StringCodec.INSTANCE).get();
         if (saved != null && job.useDownloadAuthorization(JSON.parseArray(saved, HighlightJob.Asset.class))) { return; }
-        sendTransfer(job, HighlightTransfer.Kind.RENEW_DOWNLOADS);
+        sendTransfer(HighlightTransfer.of(job, HighlightTransfer.Kind.RENEW_DOWNLOADS));
         throw new StreamerRecordException(ErrorEnum.PROCESS_LATER,
                 "Candidate download authorization is pending");
     }

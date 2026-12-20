@@ -10,6 +10,7 @@ import com.sh.engine.model.highlight.core.HighlightReviewPolicy;
 import com.sh.engine.processor.plugin.highlight.LocalHighlightReviewer;
 import com.sh.engine.task.ComputeTaskConfiguration;
 import com.sh.engine.task.LocalRedisTest;
+import com.sh.engine.service.OssUploadService;
 import com.sh.message.service.MsgSendService;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
@@ -190,6 +191,102 @@ public class HighlightTaskQueueIntegrationTest extends LocalRedisTest {
         assertEquals(1, queue.requests().size());
         verify(store, never()).delete(any());
         verify(store, never()).upload(anyString(), any());
+    }
+
+    private HighlightJob mixedJob() {
+        HighlightJob job = job();
+        HighlightJob.Asset first = job.assets().get(0);
+        first.setKey("upos/" + job.getJobId() + "/c001.mp4");
+        first.setDownloadUrl("https://upos-test.bilivideo.com/one");
+        first.setUposAuth("test-only-credential");
+        HighlightJob.Candidate other = job().getCandidates().get(0);
+        other.setCandidateId("c002");
+        other.getVideo().setKey("upos/" + job.getJobId() + "/c002.mp4");
+        other.getVideo().setFilename("c002.mp4");
+        other.getVideo().setDownloadUrl("https://upos-test.bilivideo.com/two");
+        other.getVideo().setUposAuth("test-only-credential");
+        job.setCandidates(Arrays.asList(job.getCandidates().get(0), other));
+        HighlightJob.Asset chat = job().assets().get(0);
+        chat.setFilename("candidate-danmaku.json");
+        chat.setKey("candidates/" + job.getJobId() + "/" + chat.getFilename());
+        chat.setVersionId("chat-version");
+        job.setDanmaku(chat);
+        return job;
+    }
+
+    @Test public void linkedOutboxCannotBlockFallbackOrDeleteFilesOutsideIt() throws Exception {
+        HighlightJob job = mixedJob();
+        Path external = temp.newFolder("unrelated").toPath();
+        Path unrelated = Files.write(external.resolve(job.getJobId() + "-c001.mp4"), new byte[]{2});
+        Path outbox = Files.createSymbolicLink(temp.getRoot().toPath().resolve("outbox"), external);
+        OssUploadService oss = mock(OssUploadService.class);
+        CandidateObjectStore store = new CandidateObjectStore();
+        set(store, "outbox", outbox);
+        set(store, "oss", oss);
+        Path work = temp.newFolder("work").toPath();
+        for (HighlightJob.Candidate part : job.getCandidates()) {
+            Path file = Files.write(work.resolve(part.getVideo().getFilename()), new byte[]{1});
+            part.getVideo().setSha256(FileStoreUtil.sha256(file.toFile()));
+        }
+        when(oss.putImmutable(any(), anyString(), anyString())).thenReturn("fallback-version");
+        store.retain(job, work);
+        assertFalse(job.assets().stream().anyMatch(HighlightJob.Asset::viaUpos));
+        store.delete(HighlightTransfer.of(job, HighlightTransfer.Kind.ACCEPTED).getAssets());
+        verify(oss, times(2)).deleteAndVerify(startsWith("candidates/"), eq("fallback-version"));
+        verify(oss).deleteAndVerify(job.getDanmaku().getKey(), "chat-version");
+        assertArrayEquals(new byte[]{2}, Files.readAllBytes(unrelated));
+    }
+
+    @Test public void mixedDeliveryCanRecoverOneVideoAfterOriginalDirectoryIsGone() throws Exception {
+        HighlightJob job = mixedJob();
+        HighlightJob.Asset first = job.assets().get(0);
+        HighlightJob.Asset chat = job.getDanmaku();
+        Path outbox = temp.getRoot().toPath().resolve("outbox");
+        OssUploadService oss = mock(OssUploadService.class);
+        CandidateObjectStore store = new CandidateObjectStore();
+        set(store, "outbox", outbox);
+        set(store, "oss", oss);
+        Path work = temp.newFolder("work").toPath();
+        for (HighlightJob.Candidate part : job.getCandidates()) {
+            Path file = Files.write(work.resolve(part.getVideo().getFilename()), new byte[]{1});
+            part.getVideo().setSha256(FileStoreUtil.sha256(file.toFile()));
+        }
+        store.retain(job, work);
+        assertTrue(queue.submit(job));
+        Files.delete(work.resolve("c001.mp4"));
+        Files.delete(work.resolve("c002.mp4"));
+        Files.delete(work);
+        String before = queue.requests().get(job.getJobId());
+        try { queue.refreshAsset(job, first); fail("expected retry"); }
+        catch (StreamerRecordException retry) { assertEquals(ErrorEnum.PROCESS_LATER, retry.getErrorEnum()); }
+        assertTrue(queue.refreshPending(job, before));
+        assertFalse(queue.transfers("test").readAllMap().values().iterator().next().contains("test-only-credential"));
+        String key = "candidates/" + job.getJobId() + "/c001.mp4";
+        when(oss.putImmutable(any(), eq(key), eq(first.getSha256()))).thenReturn("fallback-version");
+        when(oss.signDownload(eq(key), eq("fallback-version"), any())).thenReturn("https://oss.example.test/fallback");
+        DriverHighlightReceipts driver = new DriverHighlightReceipts();
+        set(driver, "queue", queue); set(driver, "store", store); set(driver, "producerId", "test");
+        Method poll = DriverHighlightReceipts.class.getDeclaredMethod("poll");
+        poll.setAccessible(true);
+        poll.invoke(driver);
+        assertTrue(queue.refreshPending(job, before));
+        HighlightJob updated = JSON.parseObject(queue.requests().get(job.getJobId()), HighlightJob.class);
+        assertEquals("fallback-version", updated.assets().get(0).getVersionId());
+        assertNull(updated.assets().get(0).getUposAuth());
+        assertEquals("test-only-credential", updated.assets().get(1).getUposAuth());
+        assertEquals(chat, updated.getDanmaku());
+        assertEquals(first.getSha256(), updated.assets().get(0).getSha256());
+        verify(oss, times(1)).putImmutable(any(), anyString(), anyString());
+        updated.clearDownloadAuthorization();
+        assertFalse(JSON.toJSONString(updated).contains("test-only-credential"));
+        queue.confirmTakeover(updated);
+        queue.requests().remove(job.getJobId());
+        poll.invoke(driver);
+        verify(oss).deleteAndVerify(key, "fallback-version");
+        verify(oss).deleteAndVerify(chat.getKey(), "chat-version");
+        verify(oss, never()).deleteAndVerify(startsWith("upos/"), any());
+        assertTrue(queue.transfers("test").isEmpty());
+        assertEquals(0, outbox.toFile().list().length);
     }
 
     @Test public void renewedAuthorizationCannotChangeTheOriginalAssetIdentity() {

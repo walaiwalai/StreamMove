@@ -6,7 +6,7 @@ import java.util.*;
 /** 素材交接控制消息；接管确认和重签请求均不表示精剪完成。 */
 @Data
 public class HighlightTransfer {
-    public enum Kind { ACCEPTED, RENEW_DOWNLOADS }
+    public enum Kind { ACCEPTED, RENEW_DOWNLOADS, REFRESH_ASSET }
     private Kind kind;
     private String jobId;
     private String producerId;

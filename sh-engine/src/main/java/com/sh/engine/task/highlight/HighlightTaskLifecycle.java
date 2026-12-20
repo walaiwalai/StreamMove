@@ -1,6 +1,7 @@
 package com.sh.engine.task.highlight;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONException;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sh.config.utils.ExecutorPoolUtil;
 import com.sh.engine.task.ComputeTaskWorkers;
@@ -79,11 +80,18 @@ public class HighlightTaskLifecycle {
                 throw new IllegalArgumentException("Highlight job ID mismatch");
             }
             if (!localFiles.received(id)) {
+                if (queue.refreshPending(job, entry.getValue())) {
+                    return;
+                }
                 localFiles.save(handler.prepare(job));
             }
             requests.remove(id, entry.getValue());
             log.info("Compute task succeeded, type: TAKEOVER, taskId: {}, executionMillis: {}", id,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        } catch (JSONException error) {
+            // 解析错误可能回显带临时授权的待办原文。
+            log.error("Compute task failed, type: TAKEOVER, taskId: {}, executionMillis: {}, errorType: {}", id,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), error.getClass().getName());
         } catch (Exception error) {
             if (error instanceof InterruptedException) { Thread.currentThread().interrupt(); }
             log.error("Compute task failed, type: TAKEOVER, taskId: {}, executionMillis: {}", id,

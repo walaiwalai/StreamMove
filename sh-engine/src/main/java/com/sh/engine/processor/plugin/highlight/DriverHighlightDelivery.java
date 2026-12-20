@@ -75,22 +75,39 @@ public class DriverHighlightDelivery {
                 return true;
             }
         }
+        if (queue.pending(job.getJobId())) { return true; }
         uploadPrepared(context, job, saved);
+        store.retain(job, context.getWorkDirectory().toPath());
         store.authorize(job.assets());
         return queue.submit(job);
     }
 
-    /** 每个已确认引用立即落盘；重试只上传尚未交付的资产。 */
-    private void uploadPrepared(HighlightProcessContext context, HighlightJob job, File saved) throws IOException {
-        for (HighlightJob.Candidate candidate : job.getCandidates()) {
-            if (candidate.getVideo() != null) { continue; }
-            candidate.setVideo(store.upload(job.getJobId(), new File(context.getWorkDirectory(), candidate.getCandidateId() + ".mp4")));
-            FileStoreUtil.saveAtomically(saved, job);
-        }
+    /** 每个 OSS 版本立即落盘；临时 UPOS 授权只在内存和 Redis 待办中出现。 */
+    private void uploadPrepared(HighlightProcessContext context, HighlightJob job, File saved)
+            throws IOException, InterruptedException {
         File chat = new File(context.getWorkDirectory(), "candidate-danmaku.json");
         if (job.getDanmaku() == null && chat.isFile() && chat.length() > 0) {
             job.setDanmaku(store.upload(job.getJobId(), chat));
             FileStoreUtil.saveAtomically(saved, job);
+        }
+        Map<String, HighlightJob.Asset> temporary = new HashMap<>();
+        for (HighlightJob.Candidate candidate : job.getCandidates()) {
+            File video = new File(context.getWorkDirectory(), candidate.getCandidateId() + ".mp4");
+            HighlightJob.Asset asset = candidate.getVideo();
+            if (asset == null) {
+                asset = store.upload(job.getJobId(), video);
+                candidate.setVideo(asset.reference());
+                if (asset.viaUpos()) { temporary.put(candidate.getCandidateId(), asset); }
+            } else if (asset.viaUpos()) {
+                store.recoverVideo(job.getJobId(), asset, video.toPath());
+            } else {
+                continue;
+            }
+            FileStoreUtil.saveAtomically(saved, job);
+        }
+        for (HighlightJob.Candidate candidate : job.getCandidates()) {
+            HighlightJob.Asset asset = temporary.get(candidate.getCandidateId());
+            if (asset != null) { candidate.setVideo(asset); }
         }
     }
 

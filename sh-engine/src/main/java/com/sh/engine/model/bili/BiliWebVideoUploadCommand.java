@@ -13,62 +13,95 @@ import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.video.RemoteSeverVideo;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.Request;
 import okhttp3.RequestBody;
-import org.apache.commons.collections4.CollectionUtils;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * B站单个视频上传命令
  */
 @Slf4j
 public class BiliWebVideoUploadCommand {
+    private static final int CHUNK_WAIT_MINUTES = 10;
     public static final int CHUNK_RETRY = 3;
     public static final int CHUNK_RETRY_DELAY = 500;
 
-    private File videoFile;
-    private final String cookies;
+    private final File videoFile;
+    private final String uploadCookie;
 
-    private BiliWebPreUploadParams biliWebPreUploadParams;
+    private final BiliWebPreUploadParams biliWebPreUploadParams;
 
+    /** 正式稿件上传沿用账号配置。 */
     public BiliWebVideoUploadCommand(File videoFile, String cookies) {
-        this.videoFile = videoFile;
-        this.cookies = cookies;
+        this(videoFile, cookies, cookies);
+    }
 
-        biliWebPreUploadParams = fetchPreUploadInfo();
-        if (biliWebPreUploadParams.getOk() == 1) {
+    /** 候选只向预上传入口提供登录信息，分片和合片仅带本次上传授权。 */
+    public static BiliWebVideoUploadCommand forCandidate(File file, String cookies) {
+        return new BiliWebVideoUploadCommand(file, cookies, null);
+    }
+
+    private BiliWebVideoUploadCommand(File videoFile, String cookies, String uploadCookie) {
+        this.videoFile = videoFile;
+        this.uploadCookie = uploadCookie;
+
+        biliWebPreUploadParams = fetchPreUploadInfo(cookies);
+        if (biliWebPreUploadParams != null && Integer.valueOf(1).equals(biliWebPreUploadParams.getOk())) {
             String upUrl = "https:" + biliWebPreUploadParams.getEndpoint()
                     + biliWebPreUploadParams.getUposUri().split("upos:/")[1];
+            validateUploadUrl(upUrl);
+            if (biliWebPreUploadParams.getChunkSize() == null || biliWebPreUploadParams.getChunkSize() <= 0
+                    || biliWebPreUploadParams.getAuth() == null || biliWebPreUploadParams.getAuth().trim().isEmpty()) {
+                throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR);
+            }
             biliWebPreUploadParams.setUploadUrl(upUrl);
             String upId = fetchUploadId();
+            if (upId == null || upId.trim().isEmpty()) { throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR); }
             biliWebPreUploadParams.setUploadId(upId);
         } else {
             throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR);
         }
     }
 
+    /** 只允许平台分配的 HTTPS 对象地址，避免授权被带往外域。 */
+    public static void validateUploadUrl(String address) {
+        HttpUrl url = HttpUrl.parse(address == null ? "" : address);
+        if (url == null || !url.isHttps() || url.port() != 443 || !url.host().matches("upos-[a-z0-9-]+\\.bilivideo\\.com")
+                || !url.username().isEmpty() || !url.password().isEmpty() || url.query() != null || url.fragment() != null
+                || url.encodedPath().equals("/")) {
+            throw new IllegalArgumentException("Invalid Bilibili upload address");
+        }
+    }
+
+    /** 同一文件合片成功后，调用方只取对象地址和临时授权，不传递登录信息。 */
+    public String uploadUrl() {
+        return biliWebPreUploadParams.getUploadUrl();
+    }
+
+    /** 只供已合片的候选传输使用，不记录到本地元数据。 */
+    public String uploadAuthorization() {
+        return biliWebPreUploadParams.getAuth();
+    }
+
     /**
      * 获取上传视频
      * @return 上传的视频
      */
-    public RemoteSeverVideo upload() throws Exception {
-        if (biliWebPreUploadParams == null) {
-            throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR);
-        }
+    public RemoteSeverVideo upload() throws InterruptedException {
         long fileSize = FileUtil.size(videoFile);
         String videoName = videoFile.getName();
         int chunkSize = biliWebPreUploadParams.getChunkSize();
         int partCount = (int) Math.ceil(fileSize * 1.0 / biliWebPreUploadParams.getChunkSize());
         log.info("video size is {}M, seg {} parts to upload", fileSize / 1024 / 1024, partCount);
-        String cookies = this.cookies;
         List<CompletableFuture<Boolean>> futures = new ArrayList<>();
         for (int i = 0; i < partCount; i++) {
             long curChunkStart = (long) i * chunkSize;
@@ -86,101 +119,79 @@ public class BiliWebVideoUploadCommand {
                                 .replace("{start}", String.valueOf(curChunkStart))
                                 .replace("{end}", String.valueOf(curChunkEnd))
                                 .replace("{total}", String.valueOf(fileSize));
-                        return uploadChunk(chunkUploadUrl, videoFile, finalI, partCount, (int) curChunkSize, curChunkStart, cookies);
+                        return uploadChunk(chunkUploadUrl, finalI, partCount, (int) curChunkSize, curChunkStart);
                     }, ExecutorPoolUtil.getUploadPool());
             futures.add(future);
         }
 
-        // 保证记录的顺序和实际上传的顺序一致
-        LinkedBlockingQueue<Integer> completedPartsQueue = new LinkedBlockingQueue<>();
-        CountDownLatch countDownLatch = new CountDownLatch(partCount);
-        AtomicBoolean hasFailed = new AtomicBoolean(false);
-        for (int i = 0; i < futures.size(); i++) {
-            final int index = i;
-            futures.get(i).whenComplete((isSuccess, throwable) -> {
-                try {
-                    if (isSuccess) {
-                        completedPartsQueue.put(index + 1);
-                    } else {
-                        if (hasFailed.compareAndSet(false, true)) {
-                            // 取消所有其他未完成的任务
-                            for (int j = 0; j < futures.size(); j++) {
-                                if (j != index && !futures.get(j).isDone()) {
-                                    futures.get(j).cancel(true);
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.error("Error handling chunk completion", e);
-                } finally {
-                    countDownLatch.countDown();
-                }
-            });
-        }
-        countDownLatch.await();
-
-        if (hasFailed.get()) {
-            log.error("video chunks upload fail, videoPath: {}", videoFile.getAbsolutePath());
-            return null;
-        } else {
-            log.info("video chunks upload success, videoPath: {}", videoFile.getAbsolutePath());
-        }
-
-        // 3. 完成分块的上传
-        // 按完成顺序提取块号
-        List<Integer> completedPartNumbers = Lists.newArrayList();
-        Integer partNumber;
-        while ((partNumber = completedPartsQueue.poll()) != null) {
-            completedPartNumbers.add(partNumber);
-        }
+        List<Integer> completedPartNumbers = awaitParts(futures);
+        if (completedPartNumbers.size() != partCount) { return null; }
 
         String finishUrl = String.format(RecordConstant.BILI_CHUNK_UPLOAD_FINISH_URL,
-                biliWebPreUploadParams.getUploadUrl(),
-                URLUtil.encode(videoName),
-                biliWebPreUploadParams.getUploadId(),
-                biliWebPreUploadParams.getBizId());
-        boolean isFinish = finishChunks(finishUrl, completedPartNumbers);
-        if (!isFinish) {
-            return null;
+                biliWebPreUploadParams.getUploadUrl(), URLUtil.encode(videoName),
+                biliWebPreUploadParams.getUploadId(), biliWebPreUploadParams.getBizId());
+        if (!finishChunks(finishUrl, completedPartNumbers)) { return null; }
+        String uposUri = biliWebPreUploadParams.getUposUri();
+        String name = uposUri.substring(uposUri.lastIndexOf('/') + 1);
+        return new RemoteSeverVideo(name.replaceFirst("\\.mp4$", ""), videoFile.getAbsolutePath());
+    }
+
+    /** 所有分片成功后才能合片，异常或中断时取消未开始的分片。 */
+    private List<Integer> awaitParts(List<CompletableFuture<Boolean>> futures) throws InterruptedException {
+        List<Integer> completedPartNumbers = new ArrayList<>();
+        for (int index = 0; index < futures.size(); index++) {
+            try {
+                if (!futures.get(index).get(CHUNK_WAIT_MINUTES, TimeUnit.MINUTES)) { return Collections.emptyList(); }
+                completedPartNumbers.add(index + 1);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw error;
+            } catch (ExecutionException | TimeoutException error) {
+                throw new StreamerRecordException(ErrorEnum.UPLOAD_CHUNK_ERROR, "Bilibili chunk failed", error);
+            } finally {
+                if (completedPartNumbers.size() != index + 1) {
+                    futures.forEach(part -> part.cancel(true));
+                }
+            }
         }
 
-        // 4. 组装服务器端的视频
-        String uposUri = biliWebPreUploadParams.getUposUri();
-        String[] tmps = uposUri.split("//")[1].split("/");
-        String fileNameOnServer = tmps[tmps.length - 1].split(".mp4")[0];
+        return completedPartNumbers;
+    }
 
-        return new RemoteSeverVideo(fileNameOnServer, videoFile.getAbsolutePath());
+    /** 仅原有正式上传路径保留账号 Cookie。 */
+    private Request.Builder uploadRequest(String url) {
+        Request.Builder builder = new Request.Builder().url(url);
+        if (uploadCookie != null) { builder.header("Cookie", uploadCookie); }
+        return builder;
     }
 
     /**
      * 上传分片
      *
      * @param uploadUrl
-     * @param targetFile
      * @param chunkNo
      * @param totalChunks
      * @param curChunkSize
      * @param curChunkStart
      * @return
      */
-    private boolean uploadChunk(String uploadUrl, File targetFile, Integer chunkNo, Integer totalChunks,
-                                Integer curChunkSize, Long curChunkStart, String cookies) {
+    private boolean uploadChunk(String uploadUrl, Integer chunkNo, Integer totalChunks,
+                                Integer curChunkSize, Long curChunkStart) {
         int chunkShowNo = chunkNo + 1;
         long startTime = System.currentTimeMillis();
 
-        byte[] bytes = null;
+        byte[] bytes;
         try {
-            bytes = VideoFileUtil.fetchBlock(targetFile, curChunkStart, curChunkSize);
+            bytes = VideoFileUtil.fetchBlock(videoFile, curChunkStart, curChunkSize);
         } catch (IOException e) {
-            log.error("fetch chunk error, file: {}, chunkNo: {}, start: {}, curSize: {}", targetFile.getAbsolutePath(),
+            log.error("fetch chunk error, file: {}, chunkNo: {}, start: {}, curSize: {}", videoFile.getAbsolutePath(),
                     chunkShowNo, curChunkStart, curChunkSize, e);
+            return false;
         }
 
         RequestBody chunkRequestBody = RequestBody
                 .create(MediaType.parse("application/octet-stream"), bytes);
-        Request request = new Request.Builder()
-                .url(uploadUrl)
+        Request request = uploadRequest(uploadUrl)
                 .addHeader("Accept", "*/*")
                 .addHeader("Accept-Encoding", "gzip, deflate, br, zstd")
                 .addHeader("user-agent", "Mozilla/5.0 (Windows NT 10.0; WOW64) Chrome/63.0.3239.132 Safari/537.36")
@@ -188,23 +199,25 @@ public class BiliWebVideoUploadCommand {
                 .addHeader("referer", "https://member.bilibili.com/platform/upload/video/frame")
                 .addHeader("sec-fetch-mode", "cors")
                 .addHeader("sec-fetch-site", "cross-site")
-                .addHeader("cookie", cookies)
                 .addHeader("x-upos-auth", biliWebPreUploadParams.getAuth())
                 .put(chunkRequestBody)
                 .build();
 
-        String path = targetFile.getAbsolutePath();
+        String path = videoFile.getAbsolutePath();
         for (int i = 0; i < CHUNK_RETRY; i++) {
             try {
                 if (i > 0) {
                     Thread.sleep(CHUNK_RETRY_DELAY);
                 }
-                OkHttpClientUtil.execute(request);
+                OkHttpClientUtil.executeWithoutRedirects(request);
                 log.info("chunk upload success, file: {}, progress: {}/{}, time cost: {}s.", path, chunkShowNo, totalChunks,
                         (System.currentTimeMillis() - startTime) / 1000);
                 return true;
-            } catch (Exception e) {
-                log.error("th {}th chunk upload error, retry: {}/{}", chunkShowNo, i + 1, CHUNK_RETRY, e);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (RuntimeException error) {
+                log.warn("Chunk upload failed, part: {}, attempt: {}, errorType: {}", chunkShowNo, i + 1, error.getClass().getName());
             }
         }
         return false;
@@ -217,10 +230,10 @@ public class BiliWebVideoUploadCommand {
      * @return
      */
     private boolean finishChunks(String finishUrl, List<Integer> completedPartNumbers) {
-        List<Map<String, String>> parts = Lists.newArrayList();
+        List<Map<String, Object>> parts = Lists.newArrayList();
         // 这个的顺序是实际上传的顺序
         for (Integer partNumber : completedPartNumbers) {
-            HashMap map = new HashMap();
+            Map<String, Object> map = new HashMap<>();
             map.put("partNumber", partNumber);
             map.put("eTag", "etag");
             parts.add(map);
@@ -230,8 +243,7 @@ public class BiliWebVideoUploadCommand {
 
         MediaType mediaType = MediaType.parse("application/json");
         RequestBody requestBody = RequestBody.create(mediaType, JSON.toJSONString(params));
-        Request request = new Request.Builder()
-                .url(finishUrl)
+        Request request = uploadRequest(finishUrl)
                 .addHeader("Accept", "*/*")
                 .addHeader("Accept-Encoding", "deflate")
                 .addHeader("content-type", "application/octet-stream")
@@ -240,16 +252,15 @@ public class BiliWebVideoUploadCommand {
                 .addHeader("referer", "https://member.bilibili.com/platform/upload/video/frame")
                 .addHeader("sec-fetch-mode", "cors")
                 .addHeader("sec-fetch-site", "cross-site")
-                .addHeader("cookie", cookies)
                 .addHeader("x-upos-auth", biliWebPreUploadParams.getAuth())
                 .post(requestBody)
                 .build();
 
-        String resp = OkHttpClientUtil.execute(request);
+        String resp = OkHttpClientUtil.executeWithoutRedirects(request);
         return Objects.equals(JSON.parseObject(resp).getString("OK"), "1");
     }
 
-    private BiliWebPreUploadParams fetchPreUploadInfo() {
+    private BiliWebPreUploadParams fetchPreUploadInfo(String cookies) {
         String preUploadUrl = RecordConstant.BILI_WEB_PRE_UPLOAD_URL
                 .replace("{name}", videoFile.getName())
                 .replace("{size}", String.valueOf(FileUtil.size(videoFile)));
@@ -260,7 +271,7 @@ public class BiliWebVideoUploadCommand {
                 .addHeader("Cookie", cookies)
                 .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; WOW64) Chrome/63.0.3239.132 Safari/537.36")
                 .build();
-        String resp = OkHttpClientUtil.execute(request);
+        String resp = OkHttpClientUtil.executeWithoutRedirects(request);
         return JSON.parseObject(resp, BiliWebPreUploadParams.class);
     }
 
@@ -284,7 +295,7 @@ public class BiliWebVideoUploadCommand {
                 .post(RequestBody.create(MediaType.parse("application/json"), ""))
                 .build();
 
-        String resp = OkHttpClientUtil.execute(request);
+        String resp = OkHttpClientUtil.executeWithoutRedirects(request);
         return JSON.parseObject(resp).getString("upload_id");
     }
 

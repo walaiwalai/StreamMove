@@ -1,6 +1,7 @@
 package com.sh.engine.task.highlight;
 
 import com.sh.engine.constant.HighlightGame;
+import com.sh.engine.model.bili.BiliWebVideoUploadCommand;
 import com.sh.engine.model.highlight.core.HighlightContentContext;
 import com.sh.engine.model.highlight.core.HighlightReviewPolicy;
 import lombok.Data;
@@ -50,7 +51,10 @@ public class HighlightJob {
         contentContext();
         reviewPolicy.validate();
         for (Candidate candidate : candidates) { candidate.validate(jobId); }
-        if (danmaku != null) { danmaku.validate(jobId); }
+        if (danmaku != null) {
+            danmaku.validate(jobId);
+            if (danmaku.viaUpos()) { throw new IllegalArgumentException("Danmaku requires OSS"); }
+        }
         Set<String> filenames = new HashSet<>();
         Set<String> objects = new HashSet<>();
         for (Asset asset : assets()) {
@@ -62,10 +66,7 @@ public class HighlightJob {
 
     /** 接管以后本地描述和待办只引用已验证的文件，不再持有下载授权。 */
     public void clearDownloadAuthorization() {
-        for (Asset asset : assets()) {
-            asset.setDownloadUrl(null);
-            asset.setDownloadExpiresAt(0);
-        }
+        for (Asset asset : assets()) { asset.clearDownloadAuthorization(); }
     }
 
     /** 全部明确列出的对象，清理不得扩展为前缀扫描。 */
@@ -106,8 +107,23 @@ public class HighlightJob {
         @ToString.Exclude
         @EqualsAndHashCode.Exclude
         private String downloadUrl;
+        @ToString.Exclude
+        @EqualsAndHashCode.Exclude
+        private String uposAuth;
         @EqualsAndHashCode.Exclude
         private long downloadExpiresAt;
+
+        /** UPOS 引用仅用来区分交付方式，不能作为 OSS 删除目标。 */
+        public boolean viaUpos() {
+            return key != null && key.startsWith("upos/");
+        }
+
+        /** 换源或接管后，旧地址、凭据和接管期限同时失效。 */
+        void clearDownloadAuthorization() {
+            downloadUrl = null;
+            uposAuth = null;
+            downloadExpiresAt = 0;
+        }
 
         /** 访问凭证不进入接管回执，driver 只按本次明确引用删除。 */
         public Asset reference() {
@@ -122,6 +138,14 @@ public class HighlightJob {
 
         /** 任务只能下载 HTTPS 地址，URL 的签名参数不得输出到日志。 */
         public void validateDownload() {
+            if (viaUpos()) {
+                BiliWebVideoUploadCommand.validateUploadUrl(downloadUrl);
+                if (uposAuth == null || !uposAuth.matches("[!-~]+") || downloadExpiresAt <= 0) {
+                    throw new IllegalArgumentException("Invalid UPOS authorization");
+                }
+            } else if (uposAuth != null) {
+                throw new IllegalArgumentException("Unexpected UPOS authorization");
+            }
             HttpUrl url = HttpUrl.parse(downloadUrl == null ? "" : downloadUrl);
             if (url == null || !url.isHttps() || !url.username().isEmpty() || !url.password().isEmpty()
                     || url.fragment() != null || downloadExpiresAt <= 0) {
@@ -131,7 +155,8 @@ public class HighlightJob {
 
         /** 每批独占命名空间；本地名称不能越出 inputs 目录。 */
         public void validate(String jobId) {
-            if (key == null || !key.equals("candidates/" + jobId + "/" + filename) || key.contains("..")
+            if (key == null || !key.equals((viaUpos() ? "upos/" : "candidates/") + jobId + "/" + filename)
+                    || key.contains("..") || (viaUpos() && (versionId != null || filename == null || !filename.endsWith(".mp4")))
                     || filename == null || !filename.matches("[a-zA-Z0-9_.-]+")
                     || bytes <= 0 || sha256 == null || !sha256.matches("[a-f0-9]{64}")) {
                 throw new IllegalArgumentException("Invalid highlight object reference");

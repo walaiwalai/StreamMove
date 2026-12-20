@@ -171,15 +171,20 @@ public class HighlightTaskHandler {
         long bytes = 0;
         for (HighlightJob.Asset asset : job.assets()) { bytes = Math.addExact(bytes, asset.getBytes()); }
         DiskSpaceGuard.start(directory, Math.multiplyExact(bytes, 3));
+        boolean mixed = job.assets().stream().anyMatch(HighlightJob.Asset::viaUpos);
         for (HighlightJob.Asset asset : job.assets()) {
             DiskSpaceGuard.writing(directory);
-            if (asset.getDownloadExpiresAt() <= System.currentTimeMillis()
-                    && !CandidateDownloader.valid(asset, inputs.resolve(asset.getFilename()))) { queue.renewDownloads(job); }
-            if (!downloader.download(asset, inputs.resolve(asset.getFilename()))) {
-                if (asset.getDownloadExpiresAt() <= System.currentTimeMillis()) { queue.renewDownloads(job); }
-                else { return false; }
-                throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Candidate authorization renewed; retry download");
+            Path target = inputs.resolve(asset.getFilename());
+            if (asset.getDownloadExpiresAt() <= System.currentTimeMillis() && !CandidateDownloader.valid(asset, target)) {
+                if (mixed) { queue.refreshAsset(job, asset); }
+                queue.renewDownloads(job);
             }
+            if (downloader.download(asset, target)) { continue; }
+            boolean expired = asset.getDownloadExpiresAt() <= System.currentTimeMillis();
+            if (asset.viaUpos() || (expired && mixed)) { queue.refreshAsset(job, asset); }
+            if (!expired) { return false; }
+            queue.renewDownloads(job);
+            throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Candidate authorization renewed; retry download");
         }
         for (HighlightJob.Candidate candidate : job.getCandidates()) {
             MediaCmd.validateClip(inputs.resolve(candidate.getVideo().getFilename()).toFile(), candidate.getDuration());
