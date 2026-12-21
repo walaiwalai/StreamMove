@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.sh.engine.model.highlight.core.HighlightMask;
 import com.sh.engine.model.highlight.core.HighlightMaskPlan;
 import org.springframework.stereotype.Component;
@@ -14,6 +15,7 @@ import java.util.List;
  * 将被判定为广告的 OCR 文本框合并，并利用局部画面梯度扩展到广告底板边界。
  */
 @Component
+@TaskMode
 public class AdvertisementRegionResolver {
     private static final double HORIZONTAL_GROUP_GAP_RATIO = 0.03;
     private static final double VERTICAL_GROUP_GAP_RATIO = 0.025;

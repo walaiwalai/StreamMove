@@ -533,7 +533,7 @@ public final class HighlightEvidence {
         }
     }
 
-    /** 取材账本中的候选来源映射，下载与审片共用同一文件协议类型。 */
+    /** 本地粗剪产物与整场时间轴的对应关系，供审片和检查点复用。 */
     @Data
     public static class InputMapping {
         private String file;
@@ -547,7 +547,7 @@ public final class HighlightEvidence {
         private TimelineOrigin timelineOrigin;
     }
 
-    /** 同一场录像的候选起点；旧任务未携带该事实时保持未知。 */
+    /** 同一场录像的候选起点。 */
     @Getter
     public static final class TimelineOrigin {
         private final String recordingId;
@@ -564,7 +564,6 @@ public final class HighlightEvidence {
     /** 仅保留候选覆盖的原 recorder 弹幕；second 已转换到候选媒体时间。 */
     @Data
     public static class ChatLine {
-        private String candidateId;
         private ChatTimeBasis timeBasis;
         private double second;
         private String text;

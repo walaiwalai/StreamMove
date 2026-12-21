@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import java.util.stream.Collectors;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.GameFrameDetection;
@@ -45,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 按真实关键帧时间分桶，只缓存实际观察。游戏接口按任务选择，跨帧解释留给各游戏规则。
  */
 @Component
+@TaskMode
 @Slf4j
 public class HighlightTimelineProvider {
     private static final int CACHE_VERSION = 6;
@@ -63,7 +65,7 @@ public class HighlightTimelineProvider {
     private OcrService ocrClient;
 
     /** 固定按 4 秒分桶。复用媒体时钟已读取的时长，缓存只依赖游戏和源文件。 */
-    List<Frame> scan(HighlightProcessContext context, HighlightGame game, List<SeiMediaClock.Source> sources)
+    public List<Frame> scan(HighlightProcessContext context, HighlightGame game, List<SeiMediaClock.Source> sources)
             throws IOException {
         List<Frame> timeline = new ArrayList<>();
         for (SeiMediaClock.Source source : sources) {

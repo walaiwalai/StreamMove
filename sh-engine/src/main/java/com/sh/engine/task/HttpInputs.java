@@ -1,57 +1,44 @@
 package com.sh.engine.task;
 
+import com.sh.config.configuration.TaskMode;
 import com.sh.config.utils.DiskSpaceGuard;
 import okhttp3.*;
 import org.springframework.stereotype.Component;
 import java.io.*;
-import java.nio.file.Path;
+import java.nio.file.*;
 import java.util.concurrent.TimeUnit;
 
-/** 候选及短计算输入共用 HTTP 资源边界；不持有桶、对象 key 或存储凭据。 */
+/** 按文件大小和区间校验整场视频及弹幕的 HTTP 响应。 */
 @Component
+@TaskMode
 public class HttpInputs {
-    public static final long MAX_COMPUTE_INPUT_BYTES = 64L * 1024 * 1024;
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final int DISK_CHECK_BYTES = 16 * 1024 * 1024;
     private final OkHttpClient client = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(10, TimeUnit.MINUTES).followRedirects(false).followSslRedirects(false).build();
+            .callTimeout(1, TimeUnit.DAYS).followRedirects(false).followSslRedirects(false).build();
 
-    /** 签名地址只作为请求输入，不参与文件名和错误信息。 */
-    private HttpUrl parse(String url) throws IOException {
-        HttpUrl input = HttpUrl.parse(url == null ? "" : url);
-        if (input == null || !input.username().isEmpty() || !input.password().isEmpty() || input.fragment() != null) {
-            throw new IOException("Invalid HTTP input authorization");
-        }
-        return input;
-    }
-
-    /** 短计算输入允许不定长，写入调用方提供的流，不接管该流的生命周期。 */
-    public void read(String url, OutputStream output) throws IOException {
-        Request request = new Request.Builder().url(parse(url)).build();
-        try (Response response = client.newCall(request).execute()) {
-            ResponseBody body = body(response);
-            if (body.contentLength() > MAX_COMPUTE_INPUT_BYTES) { throw new IOException("Compute input exceeds size limit"); }
-            copyBounded(body.byteStream(), output, MAX_COMPUTE_INPUT_BYTES, null);
-        }
-    }
-
-    /** 按约定长度流式写入临时文件。只有资源明确不存在才返回 false，其他失败留给上层重试。 */
-    public boolean download(String url, Path target, long expectedBytes) throws IOException {
-        return downloadRequest(new Request.Builder().url(parse(url)).build(), target, expectedBytes);
-    }
-
-    /** 候选下载可携带已校验的临时请求头；沿用禁止跳转、流式限制和强制落盘。 */
+    /** 大文件按本地长度续传，仅在服务端精确确认剩余区间后追加。 */
     public boolean downloadRequest(Request request, Path target, long expectedBytes) throws IOException {
-        try (Response response = client.newCall(request).execute()) {
+        long offset = Files.exists(target) ? Files.size(target) : 0;
+        if (offset >= expectedBytes) { throw new IOException("Invalid partial download length"); }
+        Request.Builder builder = request.newBuilder().header("Accept-Encoding", "identity");
+        if (offset > 0) { builder.header("Range", "bytes=" + offset + "-"); }
+        try (Response response = client.newCall(builder.build()).execute()) {
             if (response.code() == 404 || response.code() == 410) { return false; }
             ResponseBody body = body(response);
-            if (body.contentLength() >= 0 && body.contentLength() != expectedBytes) {
+            long remaining = expectedBytes - offset;
+            String range = "bytes " + offset + "-" + (expectedBytes - 1) + "/" + expectedBytes;
+            if (offset == 0 ? response.code() != 200
+                    : response.code() != 206 || !range.equals(response.header("Content-Range"))) {
+                throw new IOException("Unexpected download range");
+            }
+            if (body.contentLength() >= 0 && body.contentLength() != remaining) {
                 throw new IOException("Download declared length mismatch");
             }
-            try (FileOutputStream output = new FileOutputStream(target.toFile())) {
-                long written = copyBounded(body.byteStream(), output, expectedBytes, target.toAbsolutePath().getParent());
-                if (written != expectedBytes) { throw new IOException("Downloaded input length mismatch"); }
+            try (FileOutputStream output = new FileOutputStream(target.toFile(), offset > 0)) {
+                long written = copyBounded(body.byteStream(), output, remaining, target.toAbsolutePath().getParent());
+                if (written != remaining) { throw new IOException("Downloaded input length mismatch"); }
                 output.getChannel().force(true);
             }
             return true;
@@ -75,15 +62,9 @@ public class HttpInputs {
             if (Thread.currentThread().isInterrupted()) { throw new InterruptedIOException("Input download interrupted"); }
             total += count;
             if (total > limit) { throw new IOException("Input exceeds size limit"); }
-            if (directory != null && total % DISK_CHECK_BYTES < count) { DiskSpaceGuard.writing(directory); }
+            if (total % DISK_CHECK_BYTES < count) { DiskSpaceGuard.writing(directory); }
             output.write(buffer, 0, count);
         }
         return total;
-    }
-
-    /** 临时授权的查询参数不能进入文件名、OCR 诊断或模型输入。 */
-    public String fileName(String url) throws IOException {
-        HttpUrl input = parse(url);
-        return input.pathSegments().get(input.pathSegments().size() - 1);
     }
 }

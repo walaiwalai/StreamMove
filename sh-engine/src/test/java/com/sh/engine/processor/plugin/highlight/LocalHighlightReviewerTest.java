@@ -253,7 +253,7 @@ public class LocalHighlightReviewerTest {
                 AsrSegment.builder().startTime(5).endTime(7).text("ONE_COPY_ASR").build()));
         InputMapping input = mapping("chat-budget.mp4"); List<ChatLine> chat = new ArrayList<>();
         for (int index = 0; index < 1050; index++) {
-            ChatLine row = new ChatLine(); row.setCandidateId("raw-candidate"); row.setSecond(10);
+            ChatLine row = new ChatLine(); row.setSecond(10);
             row.setText(index < 1000 ? "repeated" : "other-" + index); chat.add(row);
         }
         input.setChat(chat); reviewer.review(input, work, rules, context());

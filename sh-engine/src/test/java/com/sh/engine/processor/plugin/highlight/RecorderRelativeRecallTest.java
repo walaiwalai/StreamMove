@@ -1,6 +1,5 @@
 package com.sh.engine.processor.plugin.highlight;
 
-import com.alibaba.fastjson.JSON;
 import com.sh.config.utils.DateUtil;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.constant.HighlightGame;
@@ -33,8 +32,7 @@ public class RecorderRelativeRecallTest {
                 Collections.emptyList(), HighlightGame.LOL, null);
         assertEquals(1, windows.size());
         assertTrue(windows.get(0).getScore() > 1);
-        List<HighlightEvidence.ChatLine> mapped = JSON.parseArray(new String(Files.readAllBytes(
-                new File(work, "candidate-danmaku.json").toPath()), StandardCharsets.UTF_8), HighlightEvidence.ChatLine.class);
+        List<HighlightEvidence.ChatLine> mapped = windows.get(0).getChat();
         assertEquals(10, mapped.size());
         assertEquals("reaction0", mapped.get(0).getText());
         assertEquals(20, mapped.get(0).getSecond(), 0);
@@ -128,10 +126,10 @@ public class RecorderRelativeRecallTest {
     }
 
     private void assertGameOnly(HighlightProcessContext context, File source) throws IOException {
-        new CandidateRecallPlanner().recall(context, sources(source), Collections.emptyList(), HighlightGame.LOL, null);
+        List<CandidateRecallPlanner.Window> windows = new CandidateRecallPlanner().recall(context, sources(source), Collections.emptyList(), HighlightGame.LOL, null);
         Path work = context.getWorkDirectory().toPath();
         assertEquals("\"NONE\"", new String(Files.readAllBytes(work.resolve("chat-alignment.json")), StandardCharsets.UTF_8));
-        assertEquals("[]", new String(Files.readAllBytes(work.resolve("candidate-danmaku.json")), StandardCharsets.UTF_8));
+        assertTrue(windows.isEmpty());
     }
 
     private List<SeiMediaClock.Source> sources(File source) {
@@ -150,10 +148,10 @@ public class RecorderRelativeRecallTest {
         CandidateRecallPlanner planner = new CandidateRecallPlanner();
         File work = new File(recording, "work");
         HighlightProcessContext context = new HighlightProcessContext(recording.toString(), Collections.singletonList(source), work);
-        assertEquals(1, planner.recall(context, sources, Collections.emptyList(), HighlightGame.LOL, null).size());
-        String saved = new String(Files.readAllBytes(work.toPath().resolve("candidate-danmaku.json")), StandardCharsets.UTF_8);
-        assertEquals(10, JSON.parseArray(saved).size());
-        assertFalse(saved.contains("after"));
+        List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, Collections.emptyList(), HighlightGame.LOL, null);
+        assertEquals(1, windows.size());
+        assertEquals(10, windows.get(0).getChat().size());
+        assertFalse(windows.get(0).getChat().stream().anyMatch(row -> row.getText().equals("after")));
         assertFalse(new File(work, "P01.mp4.danmaku.txt").exists());
     }
 }

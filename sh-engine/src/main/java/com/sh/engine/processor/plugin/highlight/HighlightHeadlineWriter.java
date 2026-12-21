@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.sh.engine.service.OcrService;
@@ -24,6 +25,7 @@ import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.*;
 
 /** 同一份主体、操作与战果用于标题；游戏和主播由代码固定，文案模型只写正文。 */
 @Component
+@TaskMode
 @Slf4j
 public class HighlightHeadlineWriter {
     private static final String VERSION = "audience-retained-evidence-v29";

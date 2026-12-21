@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.GameFrameDetection;
 import com.sh.engine.service.OcrService;
@@ -9,7 +10,6 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.service.AsrService;
-import com.sh.engine.task.highlight.HighlightJob.Candidate;
 
 import dev.langchain4j.data.message.*;
 
@@ -30,8 +30,9 @@ import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.save
 import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.saveFailureAudit;
 import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.imageInputs;
 
-/** 已下载局部视频的多模态审片、证据校验及审计；不负责远端下载。 */
+/** 在本地候选上完成多模态审片、证据校验及审计。 */
 @Component
+@TaskMode
 @Slf4j
 public class LocalHighlightReviewer {
     private static final String PROMPT_VERSION = "candidate-event-evidence-v24";
@@ -91,30 +92,12 @@ public class LocalHighlightReviewer {
     @Resource private AsrService asr;
     @Resource private HighlightEditPlanner editPlanner;
 
-    /** 将已接管视频及其对应弹幕绑定到候选自身的媒体时间轴。 */
-    public static InputMapping input(File video, Candidate candidate, List<ChatLine> chat, String jobId) throws IOException {
-        InputMapping mapping = new InputMapping();
-        mapping.setFile(video.getCanonicalPath());
-        mapping.setEventSeconds(candidate.getEventSeconds());
-        mapping.setReactionSeconds(candidate.getReactionSeconds());
-        mapping.setBytes(video.length());
-        mapping.setModified(video.lastModified());
-        mapping.setChat(chat.stream().filter(line -> candidate.getCandidateId().equals(line.getCandidateId()))
-                .collect(Collectors.toList()));
-        mapping.setDuration(candidate.getDuration());
-        mapping.setSha256(candidate.getVideo().getSha256());
-        if (candidate.getTimelineStart() != null) {
-            mapping.setTimelineOrigin(new TimelineOrigin(jobId, candidate.getTimelineStart()));
-        }
-        return mapping;
-    }
-
     /** 审完单个候选的全部动作；最终数量与时长只在整批比较之后限制。 */
     public List<HighlightClipReview> review(InputMapping mapping, File work, RemoteHighlightRules rules, HighlightContentContext context) throws Exception {
         File video = new File(mapping.getFile());
         validateMapping(mapping, video);
         File directory = new File(work, "review/" + video.getName().replace(".mp4", ""));
-        // 接管后的输入已逐文件核验。事件、弹幕反应和时长均影响抽帧，必须一起参与恢复判断。
+        // 事件、弹幕反应和时长均影响抽帧，必须一起参与恢复判断。
         String rootIdentity = checkpoint.identity(JSON.toJSONString(mapping), context,
                 PROMPT_VERSION + rules.instructions() + DialogueReviewProtocol.VERSION, model.settingsIdentity());
         Optional<List<HighlightClipReview>> cached = checkpoint.load(video, directory, rootIdentity);
@@ -516,7 +499,7 @@ public class LocalHighlightReviewer {
         return new Frame(pts, file.getCanonicalPath(), detection);
     }
 
-    /** 候选路径、大小与修改时间必须与远端输入账本完全一致。 */
+    /** 候选路径、大小与修改时间必须与本地粗剪记录完全一致。 */
     private static void validateMapping(InputMapping mapping, File file) throws IOException {
         if (!file.isFile() || !file.getCanonicalPath().equals(mapping.getFile())
                 || file.length() != mapping.getBytes()

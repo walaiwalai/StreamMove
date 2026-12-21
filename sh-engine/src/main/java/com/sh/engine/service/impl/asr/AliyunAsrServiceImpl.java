@@ -1,5 +1,6 @@
 package com.sh.engine.service.impl.asr;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.dashscope.audio.asr.transcription.*;
 import com.alibaba.dashscope.common.TaskStatus;
 import com.google.gson.Gson;
@@ -8,8 +9,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.sh.config.utils.OkHttpClientUtil;
 import com.sh.engine.model.asr.AsrSegment;
-import com.sh.config.utils.EnvUtil;
-import com.sh.engine.task.ComputeTasks;
 import com.sh.engine.service.AsrService;
 import com.sh.engine.service.OssUploadService;
 import lombok.extern.slf4j.Slf4j;
@@ -43,11 +42,11 @@ import java.util.UUID;
  * @see <a href="https://help.aliyun.com/zh/model-studio/fun-asr-recorded-speech-recognition-java-sdk">Fun-ASR Java SDK</a>
  */
 @Service
+@TaskMode
 @Slf4j
 @ConditionalOnProperty(name = "asr.provider", havingValue = "aliyun", matchIfMissing = true)
 public class AliyunAsrServiceImpl implements AsrService {
     private static final int CLOUD_EXTRACTION_TIMEOUT_SECONDS = 300;
-    @Resource private ComputeTasks computeTasks;
 
     @Value("${asr.aliyun.api-key:}")
     private String apiKey;
@@ -62,14 +61,11 @@ public class AliyunAsrServiceImpl implements AsrService {
 
     @Override
     public int extractionTimeoutSeconds() {
-        return EnvUtil.isTaskMode() ? CLOUD_EXTRACTION_TIMEOUT_SECONDS : AsrService.super.extractionTimeoutSeconds();
+        return CLOUD_EXTRACTION_TIMEOUT_SECONDS;
     }
 
     @Override
     public List<AsrSegment> transcribeAudio(File audio, int offsetSeconds) {
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.transcribeAudio(audio, offsetSeconds);
-        }
         if (StringUtils.isAnyBlank(apiKey, model)) {
             throw new UnsupportedOperationException("ASR is not configured");
         }

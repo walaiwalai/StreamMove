@@ -185,7 +185,8 @@ FFmpeg 与两个 OCR 消费线程之间的背压，避免长录像占用无限�
 - process_plugins：视频处理插件
     - LOL_HL_VOD_CUT_V2: 英雄联盟直播精彩自动剪辑（保留旧配置值）
     - VALORANT_HL_VOD_CUT: 无畏契约直播精彩自动剪辑
-    - DAN_MU_HL_VOD_CUT: 基于弹幕、ASR 和大模型的通用精彩剪辑
+    - DELTA_HL_VOD_CUT: 三角洲行动直播精彩自动剪辑
+    - DAMAKU_MERGE: Task 本地生成带弹幕的录播副本
 - tags：视频标签，支持多个，用逗号隔开
 - env：环境标识，默认default
 - record_mode：按大小/时间录制视频，t表示时间，s表示大小，如t_3600表示单个录制视频时长1小时，s_4094表示单个录制视频大小4G

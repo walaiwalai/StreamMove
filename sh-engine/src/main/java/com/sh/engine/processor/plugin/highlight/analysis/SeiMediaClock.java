@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight.analysis;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.config.exception.ErrorEnum;
@@ -16,6 +17,7 @@ import java.util.*;
 
 /** 从视频真实编码包提取绝对时钟，避免用目录日期猜测首帧。 */
 @Component
+@TaskMode
 @Slf4j
 public class SeiMediaClock {
     private static final double MAX_CLOCK_DRIFT_SECONDS = 1;

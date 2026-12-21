@@ -6,6 +6,7 @@ import com.sh.config.model.storage.FileStatusModel.VideoMetaInfo;
 import com.sh.config.utils.DateUtil;
 import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.constant.ProcessPluginEnum;
+import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.ffmpeg.VideoDurationDetectCmd;
 import com.sh.engine.model.ffmpeg.VideoSizeDetectCmd;
 import lombok.extern.slf4j.Slf4j;
@@ -29,9 +30,10 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
 
     @Override
     public boolean process(String recordPath) {
-        // 查找对应的录制文件（支持所有媒体格式）
+        // 历史精彩成片不参与原片探测，损坏时也不能阻塞整场录播。
         List<File> videoFiles = VideoFileUtil.listRecordedFiles(recordPath)
                 .stream()
+                .filter(file -> !RecordConstant.HL_VIDEO.equals(file.getName()))
                 .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex).thenComparing(File::getName))
                 .collect(Collectors.toList());
         if (CollectionUtils.isEmpty(videoFiles)) {

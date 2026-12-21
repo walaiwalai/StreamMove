@@ -1,15 +1,12 @@
 package com.sh.engine.service;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.sh.config.utils.EnvUtil;
 import com.sh.engine.constant.HighlightGame;
 import com.sh.engine.model.highlight.core.GameFrameDetection;
-import com.sh.engine.task.ComputeTasks;
 import java.util.Locale;
-import com.sh.engine.task.TaskType;
-import javax.annotation.Resource;
 import com.sh.config.exception.ErrorEnum;
 import com.sh.config.exception.StreamerRecordException;
 import com.sh.config.utils.OkHttpClientUtil;
@@ -27,10 +24,12 @@ import java.util.concurrent.TimeUnit;
 
 /** 统一使用本地 stream-detect 的鉴权、容量限制和图片上传协议。 */
 @Service
+@TaskMode
 public class OcrService {
     private static final int CAPACITY_WAIT_SECONDS = 30;
-    private final Semaphore localCapacity = new Semaphore(TaskType.OCR.getThreads());
-    @Resource private ComputeTasks computeTasks;
+    private static final int MAX_GAME_FRAMES = 8;
+    private static final int OCR_CONCURRENCY = 2;
+    private final Semaphore localCapacity = new Semaphore(OCR_CONCURRENCY);
     @Value("${ocr.server.host}")
     private String host;
     @Value("${ocr.server.port}")
@@ -40,7 +39,6 @@ public class OcrService {
 
     public List<List<OcrTextDetection>> recognizeBatch(List<byte[]> images, List<String> fileNames) {
         if (images.size() != fileNames.size()) { throw new IllegalArgumentException("Image/name count mismatch"); }
-        if (!EnvUtil.isTaskMode()) { return computeTasks.recognizeBatch(images, fileNames); }
         List<List<OcrTextDetection>> result = new ArrayList<>();
         for (int index = 0; index < images.size(); index++) {
             result.add(recognize(images.get(index), fileNames.get(index)));
@@ -51,9 +49,6 @@ public class OcrService {
     public List<OcrTextDetection> recognize(byte[] image, String fileName) {
         if (image == null || image.length == 0 || StringUtils.isBlank(fileName)) {
             return Collections.emptyList();
-        }
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.recognize(image, fileName);
         }
         String response = postImage("/ocrDet", image, fileName);
         JSONArray detections = JSON.parseArray(response);
@@ -73,14 +68,11 @@ public class OcrService {
         return result;
     }
 
-    /** Driver 只提交完整帧字节，task 在本机调用对应游戏接口。 */
+    /** Task 从原片抽帧后直接调用本机游戏识别接口。 */
     public List<GameFrameDetection> detectFrames(HighlightGame game, List<byte[]> images) {
-        if (game == null || images == null || images.isEmpty() || images.size() > ComputeTasks.OCR_BATCH_SIZE
+        if (game == null || images == null || images.isEmpty() || images.size() > MAX_GAME_FRAMES
                 || images.stream().anyMatch(image -> image == null || image.length == 0)) {
             throw new IllegalArgumentException("Invalid game frame batch");
-        }
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.detectFrames(game, images);
         }
         String endpoint = "/game/" + game.name().toLowerCase(Locale.ROOT) + "/detect";
         if (game == HighlightGame.LOL) {

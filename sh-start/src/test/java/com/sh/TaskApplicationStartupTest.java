@@ -6,8 +6,7 @@ import com.sh.config.repo.StreamerRepoService;
 import com.sh.engine.listener.StreamInitListener;
 import com.sh.engine.manager.RecordStateMachine;
 import com.sh.engine.service.OssUploadService;
-import com.sh.engine.task.highlight.CandidateObjectStore;
-import com.sh.engine.task.highlight.DriverHighlightReceipts;
+import com.sh.engine.task.highlight.RecordingObjectStore;
 import com.sh.engine.task.highlight.HighlightTaskHandler;
 import com.sh.schedule.ProcessWorkerRegistryManager;
 import com.sh.schedule.StreamerRecordProcessScheduler;
@@ -16,6 +15,7 @@ import org.junit.Test;
 import org.quartz.Scheduler;
 import org.redisson.api.*;
 import org.redisson.client.codec.StringCodec;
+import com.sh.engine.task.TaskStatusController;
 import org.springframework.boot.*;
 import org.springframework.context.*;
 import org.springframework.context.annotation.*;
@@ -33,11 +33,9 @@ public class TaskApplicationStartupTest {
         @Bean RedisConnectionFactory redisConnectionFactory() {
             return mock(RedisConnectionFactory.class, RETURNS_DEEP_STUBS);
         }
-        @Bean RedissonClient computeRedissonClient() {
+        @Bean RedissonClient highlightRedisClient() {
             RedissonClient redis = mock(RedissonClient.class);
-            when(redis.getPermitExpirableSemaphore(anyString())).thenReturn(mock(RPermitExpirableSemaphore.class));
-            when(redis.getExecutorService(anyString())).thenReturn(mock(RScheduledExecutorService.class));
-            when(redis.getStream(anyString(), any())).thenReturn(mock(RStream.class));
+            when(redis.getMap(anyString(), eq(StringCodec.INSTANCE))).thenReturn(mock(RMap.class));
             when(redis.getBucket(anyString(), any())).thenReturn(mock(RBucket.class));
             return redis;
         }
@@ -70,9 +68,12 @@ public class TaskApplicationStartupTest {
             assertTrue(context.getBeansOfType(StreamerRecordProcessScheduler.class).isEmpty());
             assertTrue(context.getBeansOfType(ProcessWorkerRegistryManager.class).isEmpty());
             assertNotNull(context.getBean(HighlightTaskHandler.class));
-            assertTrue(context.getBeansOfType(CandidateObjectStore.class).isEmpty());
+            assertEquals("ready", context.getBean(TaskStatusController.class).status());
+            RedissonClient redis = context.getBean(RedissonClient.class);
+            verify(redis, never()).getExecutorService(anyString());
+            verify(redis, never()).getPermitExpirableSemaphore(anyString());
+            assertTrue(context.getBeansOfType(RecordingObjectStore.class).isEmpty());
             assertTrue(context.getBeansOfType(OssUploadService.class).isEmpty());
-            assertTrue(context.getBeansOfType(DriverHighlightReceipts.class).isEmpty());
         }
     }
 }

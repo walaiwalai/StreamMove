@@ -10,7 +10,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.sh.engine.model.ffmpeg.MediaCmd;
-import com.sh.engine.task.highlight.HighlightJob.Candidate;
+import com.sh.engine.model.highlight.core.HighlightEvidence.InputMapping;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import java.io.*;
@@ -36,10 +36,10 @@ public class CandidateMediaCutterTest {
         ListAppender<ILoggingEvent> commands = new ListAppender<>();
         commands.start();
         logger.addAppender(commands);
-        List<Candidate> result;
+        List<InputMapping> result;
         try {
             result = cutter.cut(work.toPath(), sources,
-                    Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")));
+                    Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")), "test-recording");
         } finally {
             logger.detachAppender(commands);
             commands.stop();
@@ -52,14 +52,14 @@ public class CandidateMediaCutterTest {
         assertEquals(Arrays.asList(3600L, 3600L), timeouts.subList(0, 2));
         assertEquals(Arrays.asList(120L, 120L), timeouts.subList(timeouts.size() - 2, timeouts.size()));
         assertEquals(1, result.size());
-        Candidate candidate = result.get(0);
-        assertEquals(2, candidate.getSources().size());
-        assertEquals("P01.mp4", candidate.getSources().get(0).getSource());
-        assertEquals(2, candidate.getSources().get(0).getStart(), .01);
-        assertEquals("P02.mp4", candidate.getSources().get(1).getSource());
-        assertEquals(1, candidate.getSources().get(1).getCandidateStart(), .01);
+        InputMapping candidate = result.get(0);
+        assertEquals("test-recording", candidate.getTimelineOrigin().getRecordingId());
+        assertEquals(2, candidate.getTimelineOrigin().getOffset(), .01);
         assertEquals(2, candidate.getDuration(), .25);
-        assertTrue(new File(work, "c001.mp4").length() > 0);
+        assertTrue(new File(candidate.getFile()).length() > 0);
+        assertEquals(candidate.getModified(), cutter.cut(work.toPath(), sources,
+                Collections.singletonList(new CandidateRecallPlanner.Window(2, 4, 1, "cross-file")), "test-recording")
+                .get(0).getModified());
     }
 
     @Test public void missingPartCannotBecomeASuccessfulPartialMerge() throws IOException {

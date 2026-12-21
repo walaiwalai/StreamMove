@@ -21,16 +21,17 @@ public class TaskLocalFilesTest {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture",
                     Collections.singletonMap("sh.video-save.path", recordings.toString())));
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role",
+                    Collections.singletonMap("streammove.mode", "task")));
             context.register(TaskLocalFiles.class);
             context.refresh();
             HighlightJob job = new HighlightJob();
             job.setJobId(String.join("", Collections.nCopies(64, "a")));
-            job.setProducerId("test");
             job.setStreamerName("示例主播（测试）");
             job.setCreatorName("公开昵称");
             job.setRecordedAt("2026-12-12-10-00-00");
             assertEquals(recordings.resolve("示例主播（测试）/2026-12-12-10-00-00"),
-                    context.getBean(TaskLocalFiles.class).directory(HighlightReceipt.pending(job)));
+                    context.getBean(TaskLocalFiles.class).directory(LocalHighlightTask.pending(job)));
         }
     }
 

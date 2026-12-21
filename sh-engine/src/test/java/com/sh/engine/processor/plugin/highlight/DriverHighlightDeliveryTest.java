@@ -1,20 +1,18 @@
 package com.sh.engine.processor.plugin.highlight;
 
-import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.alibaba.fastjson.JSON;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.engine.constant.HighlightGame;
+import com.sh.engine.constant.*;
+import com.sh.config.model.storage.FileStatusModel;
 import com.sh.engine.model.*;
-import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.task.highlight.*;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 import java.io.*;
 import java.lang.reflect.Field;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import static org.junit.Assert.*;
@@ -24,39 +22,21 @@ import static org.mockito.ArgumentMatchers.*;
 public class DriverHighlightDeliveryTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-    private HighlightProcessContext context;
-    private final HighlightTimelineProvider timeline = mock(HighlightTimelineProvider.class);
-    private CandidateRecallPlanner planner;
-    private CandidateMediaCutter cutter;
-    private CandidateObjectStore store;
+    private File directory;
+    private StreamerConfig config;
+    private RecordingObjectStore store;
     private HighlightTaskQueue queue;
     private DriverHighlightDelivery delivery;
     private Field configs;
     private Object previous;
 
     @Before public void setup() throws Exception {
-        File directory = temp.newFolder("2026-12-04-18-06-10");
-        File source = new File(directory, "P01.mp4");
-        Files.write(source.toPath(), new byte[]{1});
-        context = new HighlightProcessContext(directory.toString(),
-                Collections.singletonList(source), new File(directory, "work"));
-        Files.createDirectories(context.getWorkDirectory().toPath());
-        planner = mock(CandidateRecallPlanner.class);
-        when(planner.recall(eq(context), anyList(), anyList(), eq(HighlightGame.LOL), any())).thenReturn(Collections.singletonList(
-                new CandidateRecallPlanner.Window(0, 20, 1, "event")));
-        cutter = mock(CandidateMediaCutter.class);
-        HighlightJob.Candidate first = candidate("c001"), second = candidate("c002");
-        when(cutter.cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList())).thenReturn(Arrays.asList(first, second));
-        store = mock(CandidateObjectStore.class);
+        directory = temp.newFolder("2026-12-04-18-06-10");
+        for (String name : Arrays.asList("P10.mp4", "P02.mp4", "P01.mp4", "highlight.mp4", "带弹幕-P01.mp4")) {
+            Files.write(directory.toPath().resolve(name), new byte[]{1});
+        }
+        store = mock(RecordingObjectStore.class);
         stubUploads();
-        doAnswer(call -> {
-            List<HighlightJob.Asset> assets = call.getArgument(0);
-            for (HighlightJob.Asset asset : assets) {
-                asset.setDownloadUrl("https://download.example.test/" + asset.getFilename());
-                asset.setDownloadExpiresAt(System.currentTimeMillis() + 86400000);
-            }
-            return null;
-        }).when(store).authorize(any());
         queue = mock(HighlightTaskQueue.class);
         when(queue.isReady()).thenReturn(true);
         when(queue.submit(any())).thenReturn(true);
@@ -64,16 +44,13 @@ public class DriverHighlightDeliveryTest {
         CommonParamCache cache = mock(CommonParamCache.class);
         when(cache.failedUploadHours()).thenReturn(36);
         set(delivery, "commonParamCache", cache);
-        set(delivery, "planner", planner);
-        set(delivery, "clock", mock(SeiMediaClock.class));
-        set(delivery, "cutter", cutter);
         set(delivery, "store", store);
         set(delivery, "queue", queue);
         set(delivery, "environment", "test");
         configs = ConfigFetcher.class.getDeclaredField("name2StreamerMap");
         configs.setAccessible(true);
         previous = configs.get(null);
-        StreamerConfig config = StreamerConfig.builder().name("neutral").build();
+        config = StreamerConfig.builder().name("neutral").build();
         config.setHighlightUploadPlatforms(Collections.singletonList("DOU_YIN_WEB"));
         config.setHighlightCreatorName("public neutral");
         config.setHighlightGamePlayerName("fixture player");
@@ -91,150 +68,98 @@ public class DriverHighlightDeliveryTest {
     }
 
     private void stubUploads() throws Exception {
-        when(store.upload(anyString(), any(File.class))).thenAnswer(call -> {
-            File file = call.getArgument(1);
-            String jobId = call.getArgument(0);
-            HighlightJob.Asset asset = new HighlightJob.Asset();
-            asset.setKey("candidates/" + jobId + "/" + file.getName());
-            asset.setFilename(file.getName());
-            asset.setBytes(1);
-            asset.setSha256(jobId);
-            return asset;
+        when(store.uploadVideos(anyList(), any())).thenAnswer(call -> {
+            List<File> files = call.getArgument(0);
+            List<HighlightJob.Asset> assets = new ArrayList<>();
+            for (File file : files) {
+                HighlightJob.Asset asset = new HighlightJob.Asset();
+                asset.setFilename(file.getName());
+                asset.setBytes(file.length());
+                asset.setSha256(String.join("", Collections.nCopies(64, "f")));
+                asset.setUposAuth("test-only-auth");
+                asset.setDownloadUrl("https://upos-test.bilivideo.com/fixture");
+                asset.setDownloadExpiresAt(Long.MAX_VALUE);
+                assets.add(asset);
+            }
+            return assets;
         });
-        when(store.upload(anyString(), argThat(file -> file != null && file.getName().equals("c002.mp4"))))
-                .thenThrow(new IOException("transport interrupted")).thenAnswer(call -> {
-                    HighlightJob.Asset asset = new HighlightJob.Asset();
-                    String id = call.getArgument(0);
-                    asset.setKey("candidates/" + id + "/c002.mp4");
-                    asset.setFilename("c002.mp4");
-                    asset.setBytes(1);
-                    asset.setSha256(id);
-                    return asset;
-                });
     }
 
-    @Test public void workerLostDuringScanSkipsWithoutSubmitting() throws Exception {
-        when(queue.isReady()).thenReturn(true, false);
-        when(timeline.scan(eq(context), eq(HighlightGame.LOL), anyList())).thenThrow(new IOException("worker unavailable"));
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verify(queue, never()).submit(any());
-    }
-
-    @Test public void workerLostDuringCutSkipsBeforeUploading() throws Exception {
-        when(queue.isReady()).thenReturn(true, false);
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verify(cutter).cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList());
+    @Test public void queueUnavailableOrUnconfiguredNeverUploads() throws Exception {
+        when(queue.isReady()).thenReturn(false, true);
+        when(queue.full()).thenReturn(true, false);
+        when(queue.pending(any())).thenReturn(true, false);
+        for (int i = 0; i < 3; i++) { assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL)); }
+        config.setHighlightUploadPlatforms(Collections.singletonList("BILI_WEB"));
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
+        config.setHighlightUploadPlatforms(Collections.emptyList());
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
         verifyZeroInteractions(store);
+    }
+
+    @Test public void redisFailureNeverBlocksOriginalPublicationOrRetriesUpload() throws Exception {
+        when(queue.submit(any())).thenThrow(new IllegalStateException());
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
+        when(queue.isReady()).thenThrow(new IllegalStateException());
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
+        verify(store).uploadVideos(anyList(), any());
+        verify(queue).submit(any());
+    }
+
+    @Test public void uploadFailureNeverEnqueuesPartialRecordingOrDeletesSource() throws Exception {
+        doThrow(new IOException()).when(store).uploadVideos(anyList(), any());
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
         verify(queue, never()).submit(any());
+        verify(store, never()).uploadDanmaku(anyString(), any());
+        assertTrue(new File(directory, "P01.mp4").isFile());
     }
 
-    @Test public void failedReadinessCheckRetainsThePreparedCutForRetry() throws Exception {
-        IllegalStateException unavailable = new IllegalStateException("Redis unavailable");
-        when(queue.isReady()).thenReturn(true).thenThrow(unavailable);
-        try {
-            delivery.deliver(context, HighlightGame.LOL, timeline);
-            fail("Redis error treated as offline");
-        } catch (IllegalStateException expected) {
-            assertSame(unavailable, expected);
+    @Test public void simultaneousMergeAndHighlightsDeliverOnceWithPartTimings() throws Exception {
+        config.setVideoPlugins(Arrays.asList(HighlightGame.LOL.getPlugin(), ProcessPluginEnum.DAMAKU_MERGE.getType()));
+        assertFalse(ProcessPluginEnum.getAllPlugins(config).contains(ProcessPluginEnum.DAMAKU_MERGE.getType()));
+        Files.write(directory.toPath().resolve("damaku.txt"), new byte[]{1});
+        FileStatusModel status = new FileStatusModel();
+        for (String name : Arrays.asList("P01.mp4", "P02.mp4", "P10.mp4")) {
+            status.getMetaMap().put(name, new FileStatusModel.VideoMetaInfo(12, 160, 90, 1000, 1012));
         }
-        verifyZeroInteractions(store);
-        verify(queue, never()).submit(any());
-        assertTrue(new File(context.getWorkDirectory(), "job.json").isFile());
-    }
-
-    @Test public void offlineSkipsBeforeAnyRecognitionOrUpload() throws Exception {
-        when(queue.isReady()).thenReturn(false);
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verifyZeroInteractions(timeline, planner, cutter, store);
-        verify(queue, never()).requireCapacity();
-    }
-
-    @Test public void invalidDestinationFailsBeforeRecognition() throws Exception {
-        ConfigFetcher.getStreamerInfoByName("neutral").setHighlightUploadPlatforms(Collections.singletonList("BILI_WEB"));
-        try { delivery.deliver(context, HighlightGame.LOL, timeline); fail("unsupported destination accepted"); }
-        catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("destination")); }
-        verifyZeroInteractions(timeline, planner, cutter, store);
-    }
-
-    @Test public void partialUploadResumesPreparedBatchWithoutRecallOrRecutting() throws Exception {
-        try {
-            delivery.deliver(context, HighlightGame.LOL, timeline);
-            fail("failed upload was accepted");
-        } catch (IOException expected) {
-            assertEquals("transport interrupted", expected.getMessage());
-        }
-        HighlightJob saved = JSON.parseObject(new String(Files.readAllBytes(new File(context.getWorkDirectory(), "job.json").toPath()),
-                StandardCharsets.UTF_8), HighlightJob.class);
-        assertEquals("public neutral", saved.contentContext().getCreator());
-        assertEquals("fixture player", saved.getGamePlayerName());
-        assertEquals(HighlightGame.LOL, saved.contentContext().getGame());
-        ConfigFetcher.getStreamerInfoByName("neutral").setHighlightCreatorName("renamed after preparation");
-        assertNotNull(saved.getCandidates().get(0).getVideo());
-        assertNull(saved.getCandidates().get(1).getVideo());
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verify(queue, times(1)).requireCapacity();
-        verify(timeline, times(1)).scan(eq(context), eq(HighlightGame.LOL), anyList());
-        verify(planner, times(1)).recall(eq(context), anyList(), anyList(), eq(HighlightGame.LOL), any());
-        verify(cutter, times(1)).cut(eq(context.getWorkDirectory().toPath()), anyList(), anyList());
-        verify(store, times(1)).upload(anyString(), argThat(file -> file != null && file.getName().equals("c001.mp4")));
-        ArgumentCaptor<HighlightJob> submitted = ArgumentCaptor.forClass(HighlightJob.class);
-        verify(queue, times(1)).submit(submitted.capture());
-        HighlightJob wire = JSON.parseObject(JSON.toJSONString(submitted.getValue()), HighlightJob.class);
-        wire.validate();
-        assertEquals(36, wire.getPublication().getFailedUploadHours());
-        assertEquals("test", wire.getProducerId());
-        assertEquals(2, wire.assets().size());
-        verify(store, never()).upload(anyString(), argThat(file -> file != null && file.getName().equals("manifest.json")));
-        String checkpoint = new String(Files.readAllBytes(new File(context.getWorkDirectory(), "job.json").toPath()),
-                StandardCharsets.UTF_8);
-        assertFalse(checkpoint.contains("https://download.example.test"));
-        assertEquals("public neutral", wire.contentContext().getCreator());
-        assertEquals("fixture player", wire.getGamePlayerName());
-        assertEquals("neutral", wire.getStreamerName());
-    }
-    @Test public void uposCredentialsStayOffDiskAndPendingDeliveryAvoidsDuplicateUpload() throws Exception {
-        doAnswer(call -> {
-            File file = call.getArgument(1);
-            HighlightJob.Asset asset = new HighlightJob.Asset();
-            asset.setFilename(file.getName());
-            asset.setKey("upos/" + call.getArgument(0) + "/" + file.getName());
-            asset.setBytes(1);
-            asset.setSha256(call.getArgument(0));
-            asset.setUposAuth("test-only-auth");
-            asset.setDownloadUrl("https://upos-test.bilivideo.com/fixture");
-            asset.setDownloadExpiresAt(Long.MAX_VALUE);
-            return asset;
-        }).when(store).upload(anyString(), any(File.class));
-        doNothing().when(store).authorize(anyList());
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
+        status.writeSelfToFile(directory.toString());
+        HighlightJob.Asset chat = new HighlightJob.Asset();
+        chat.setFilename(HighlightJob.DANMAKU_FILE);
+        chat.setBytes(1);
+        chat.setSha256(String.join("", Collections.nCopies(64, "a")));
+        when(store.uploadDanmaku(any(), any())).thenReturn(chat);
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
         ArgumentCaptor<HighlightJob> sent = ArgumentCaptor.forClass(HighlightJob.class);
         verify(queue).submit(sent.capture());
-        assertEquals("test-only-auth", sent.getValue().assets().get(0).getUposAuth());
-        String manifest = new String(Files.readAllBytes(context.getWorkDirectory().toPath().resolve("job.json")),
-                StandardCharsets.UTF_8);
-        assertFalse(manifest.contains("test-only-auth"));
-        assertFalse(manifest.contains("bilivideo.com"));
-        when(queue.pending(sent.getValue().getJobId())).thenReturn(true);
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verify(store, times(2)).upload(anyString(), any(File.class));
-        verify(queue, times(1)).submit(any());
-        when(queue.pending(sent.getValue().getJobId())).thenReturn(false);
-        assertTrue(delivery.deliver(context, HighlightGame.LOL, timeline));
-        verify(store, times(2)).recoverVideo(anyString(), any(), any());
-        verify(store, times(2)).upload(anyString(), any(File.class));
+        HighlightJob job = sent.getValue();
+        job.validate();
+        assertEquals(3, job.getDanmakuTracks().size());
+        assertEquals(HighlightGame.LOL, job.getGame());
+        assertEquals(chat, job.getDanmaku());
     }
 
-    private HighlightJob.Candidate candidate(String id) {
-        HighlightJob.Candidate candidate = new HighlightJob.Candidate();
-        candidate.setCandidateId(id);
-        candidate.setDuration(20);
-        candidate.setReason("event");
-        HighlightJob.SourceSlice slice = new HighlightJob.SourceSlice();
-        slice.setSource("P01.mp4");
-        slice.setSourceBytes(1);
-        slice.setEnd(20);
-        candidate.setSources(Collections.singletonList(slice));
-        return candidate;
+    @Test public void sendsOnlyOrderedOriginalsAndPublicationSnapshot() throws Exception {
+        config.setCertainBiliCookies("private-override");
+        assertTrue(delivery.deliver(directory.toString(), HighlightGame.LOL));
+        ArgumentCaptor<HighlightJob> sent = ArgumentCaptor.forClass(HighlightJob.class);
+        verify(queue).submit(sent.capture());
+        HighlightJob job = sent.getValue();
+        job.validate();
+        assertEquals(3, job.getVideos().size());
+        assertEquals("P01.mp4", job.getVideos().get(0).getFilename());
+        assertEquals("P02.mp4", job.getVideos().get(1).getFilename());
+        assertEquals("P10.mp4", job.getVideos().get(2).getFilename());
+        verify(store).uploadDanmaku(job.getJobId(), directory);
+        verify(store).uploadVideos(anyList(), eq("private-override"));
+        assertEquals(36, job.getPublication().getFailedUploadHours());
+        assertEquals(Collections.singletonList("DOU_YIN_WEB"), job.getPublication().getPlatforms());
+        assertEquals("public neutral", job.getCreatorName());
+        assertEquals("fixture player", job.getGamePlayerName());
+        String wire = JSON.toJSONString(job);
+        assertFalse(wire.contains("private-override"));
+        assertFalse(wire.contains("candidates"));
+        assertFalse(wire.contains(directory.toString()));
+        assertFalse(new File(directory, ".highlight-work").exists());
     }
 
     private void set(Object target, String name, Object value) throws Exception {

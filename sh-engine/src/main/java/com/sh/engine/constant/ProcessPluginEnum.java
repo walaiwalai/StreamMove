@@ -19,7 +19,6 @@ public enum ProcessPluginEnum {
     TS_2_MP4_TRANSFER("TS_2_MP4_TRANSFER", "ts文件转成MP4", true, 4),
     VIDEO_META_DETECT("VIDEO_META_DETECT", "视频元数据检测", true, 5),
     DAMAKU_MERGE("DAMAKU_MERGE", "弹幕合成", false, 6),
-    DAN_MU_HL_VOD_CUT("DAN_MU_HL_VOD_CUT", "弹幕AI高光剪辑", false, 7),
     /**
      * type 保留旧值以兼容已有主播配置，当前只对应通用框架实现。
      */
@@ -89,9 +88,9 @@ public enum ProcessPluginEnum {
             }
         }
 
-        // 游戏任务由 task 制作成片。仅配置旧弹幕剪辑的主播仍沿用原流程。
+        // 同一场只交付一次。游戏任务同时携带弹幕合成要求。
         if (Arrays.stream(HighlightGame.values()).anyMatch(game -> plugins != null && plugins.contains(game.getPlugin()))) {
-            allPlugins.removeIf(plugin -> plugin == DAN_MU_HL_VOD_CUT);
+            allPlugins.removeIf(plugin -> plugin == DAMAKU_MERGE);
         }
 
         // 按照order排序

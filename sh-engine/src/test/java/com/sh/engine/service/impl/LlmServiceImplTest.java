@@ -1,11 +1,7 @@
 package com.sh.engine.service.impl;
 
-import cn.hutool.extra.spring.SpringUtil;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
-import org.springframework.context.ApplicationContext;
-import org.springframework.context.support.StaticApplicationContext;
-import org.springframework.core.env.MapPropertySource;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
@@ -40,27 +36,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class LlmServiceImplTest {
-    private ApplicationContext previousContext;
-    private StaticApplicationContext roleContext;
-    @Before
-    public void taskRole() {
-        previousContext = SpringUtil.getApplicationContext();
-        roleContext = new StaticApplicationContext();
-        roleContext.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role",
-                Collections.singletonMap("streammove.mode", "task")));
-        new SpringUtil().setApplicationContext(roleContext);
-        try { start(); } catch (Exception error) { throw new IllegalStateException(error); }
-    }
-    @After
-    public void restoreRole() {
-        new SpringUtil().setApplicationContext(previousContext);
-        roleContext.close();
-    }
-
     private MockWebServer server;
     private LlmServiceImpl service;
 
-    private void start() throws Exception {
+    @Before public void start() throws Exception {
         server = new MockWebServer(); server.start();
         service = new LlmServiceImpl();
         set("apiKey", "test-model-key");

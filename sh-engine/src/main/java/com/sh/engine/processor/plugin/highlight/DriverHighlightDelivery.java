@@ -1,114 +1,72 @@
 package com.sh.engine.processor.plugin.highlight;
 
-import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
-import com.alibaba.fastjson.JSON;
+import com.sh.config.utils.VideoFileUtil;
+import java.util.stream.Collectors;
 import com.sh.config.configuration.DriverMode;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.utils.FileStoreUtil;
-import com.sh.engine.constant.HighlightGame;
+import com.sh.engine.constant.*;
+import com.sh.config.model.storage.FileStatusModel;
+import org.apache.commons.collections4.CollectionUtils;
 import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.model.highlight.core.*;
+import com.sh.engine.model.highlight.core.HighlightReviewPolicy;
 import com.sh.engine.task.highlight.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import javax.annotation.Resource;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
 import org.apache.commons.codec.digest.DigestUtils;
 import java.util.*;
 
-/** driver 插件的交付用例：只粗剪与入队，不生成或发布精彩成片。 */
+/** Driver 只上传完整分 P 和原始弹幕，不等待 Task 加工。 */
 @Component
 @DriverMode
 @Slf4j
 public class DriverHighlightDelivery {
     @Resource private CommonParamCache commonParamCache;
-    @Resource private CandidateRecallPlanner planner;
-    @Resource private SeiMediaClock clock;
-    @Resource private CandidateMediaCutter cutter;
-    @Resource private CandidateObjectStore store;
+    @Resource private RecordingObjectStore store;
     @Resource private HighlightTaskQueue queue;
     @Value("${system.env.flag}") private String environment;
 
-    /** 首次识别前检查就绪和容量，已准备的批次直接恢复上传，入队后整场即可继续。 */
-    public boolean deliver(HighlightProcessContext context, HighlightGame game, HighlightTimelineProvider timeline)
-            throws IOException, InterruptedException {
-        StreamerConfig config = ConfigFetcher.getStreamerInfoByName(StreamerInfoHolder.getCurStreamerName());
-        if (config.getHighlightUploadPlatforms() == null || config.getHighlightUploadPlatforms().isEmpty()) { return true; }
-        if (!queue.isReady()) {
-            log.info("Mac unavailable, recording highlights skipped, path: {}", context.getRecordPath());
-            return true;
-        }
-        File saved = new File(context.getWorkDirectory(), "job.json");
-        HighlightJob job;
-        if (saved.isFile()) {
-            job = JSON.parseObject(new String(Files.readAllBytes(saved.toPath()), StandardCharsets.UTF_8), HighlightJob.class);
-            if (!identity(context, config, game).getJobId().equals(job.getJobId())) {
-                throw new IOException("Prepared candidate identity no longer matches the recording");
-            }
-        } else {
-            PublicationPlan publication = publication(config);
-            publication.validate();
-            queue.requireCapacity();
-            List<SeiMediaClock.Source> sources = clock.read(context.getSourceVideos());
-            List<HighlightEvidence.Frame> frames;
-            try {
-                frames = timeline.scan(context, game, sources);
-            } catch (IOException | RuntimeException error) {
-                if (Thread.currentThread().isInterrupted() || queue.isReady()) { throw error; }
-                log.info("Mac disconnected during scan, skipping highlights: {}", context.getRecordPath());
+    /** 可选交付失败直接跳过本场，原片沿用普通上传流程。 */
+    public boolean deliver(String path, HighlightGame game) {
+        try {
+            StreamerConfig config = ConfigFetcher.getStreamerInfoByName(StreamerInfoHolder.getCurStreamerName());
+            boolean merge = CollectionUtils.emptyIfNull(config.getVideoPlugins()).contains(ProcessPluginEnum.DAMAKU_MERGE.getType())
+                    && new File(path, HighlightJob.DANMAKU_FILE).length() > 0;
+            if (CollectionUtils.isEmpty(config.getHighlightUploadPlatforms())) { game = null; }
+            if (game == null && !merge) { return true; }
+            if (!queue.isReady() || queue.full()) {
+                log.info("Skipping recording delivery, task offline or queue full, path: {}", path);
                 return true;
             }
-            List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames,
-                    game, config.getHighlightGamePlayerName());
-            if (windows.isEmpty()) { return true; }
-            job = identity(context, config, game);
-            job.setPublication(publication);
-            job.setCandidates(cutter.cut(context.getWorkDirectory().toPath(), sources, windows));
-            FileStoreUtil.saveAtomically(saved, job);
-            if (!queue.isReady()) {
-                log.info("Mac disconnected during cutting, skipping highlights: {}", context.getRecordPath());
-                return true;
+            List<File> videos = VideoFileUtil.listRecordedFiles(path).stream()
+                    .filter(file -> file.getName().matches("P[0-9]{1,9}\\.mp4"))
+                    .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex)).collect(Collectors.toList());
+            if (videos.isEmpty() || videos.stream().anyMatch(file -> file.length() == 0)) { return true; }
+            HighlightJob job = identity(videos, config, game);
+            if (queue.pending(job.getJobId())) { return true; }
+            if (merge) {
+                FileStatusModel status = FileStatusModel.loadFromFile(path);
+                for (File file : videos) {
+                    job.getDanmakuTracks().put(file.getName(), status.getMetaMap().get(file.getName()));
+                }
             }
+            job.setPublication(game == null ? new PublicationPlan() : publication(config));
+            job.getPublication().validate();
+            job.setVideos(store.uploadVideos(videos, config.getCertainBiliCookies()));
+            job.setDanmaku(store.uploadDanmaku(job.getJobId(), new File(path)));
+            queue.submit(job);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException | RuntimeException error) {
+            if (Thread.currentThread().isInterrupted()) { return false; }
+            log.warn("Skipping recording delivery, path: {}, errorType: {}", path, error.getClass().getName());
         }
-        if (queue.pending(job.getJobId())) { return true; }
-        uploadPrepared(context, job, saved);
-        store.retain(job, context.getWorkDirectory().toPath());
-        store.authorize(job.assets());
-        return queue.submit(job);
-    }
-
-    /** 每个 OSS 版本立即落盘；临时 UPOS 授权只在内存和 Redis 待办中出现。 */
-    private void uploadPrepared(HighlightProcessContext context, HighlightJob job, File saved)
-            throws IOException, InterruptedException {
-        File chat = new File(context.getWorkDirectory(), "candidate-danmaku.json");
-        if (job.getDanmaku() == null && chat.isFile() && chat.length() > 0) {
-            job.setDanmaku(store.upload(job.getJobId(), chat));
-            FileStoreUtil.saveAtomically(saved, job);
-        }
-        Map<String, HighlightJob.Asset> temporary = new HashMap<>();
-        for (HighlightJob.Candidate candidate : job.getCandidates()) {
-            File video = new File(context.getWorkDirectory(), candidate.getCandidateId() + ".mp4");
-            HighlightJob.Asset asset = candidate.getVideo();
-            if (asset == null) {
-                asset = store.upload(job.getJobId(), video);
-                candidate.setVideo(asset.reference());
-                if (asset.viaUpos()) { temporary.put(candidate.getCandidateId(), asset); }
-            } else if (asset.viaUpos()) {
-                store.recoverVideo(job.getJobId(), asset, video.toPath());
-            } else {
-                continue;
-            }
-            FileStoreUtil.saveAtomically(saved, job);
-        }
-        for (HighlightJob.Candidate candidate : job.getCandidates()) {
-            HighlightJob.Asset asset = temporary.get(candidate.getCandidateId());
-            if (asset != null) { candidate.setVideo(asset); }
-        }
+        return true;
     }
 
     /** 从本场配置生成固定发布快照，不把数据库配置对象传给 Mac。 */
@@ -123,24 +81,22 @@ public class DriverHighlightDelivery {
         return plan;
     }
 
-    /** 同一录像与生产者重试身份稳定；不使用随机批次 ID 延长 OSS 生命周期。 */
-    private HighlightJob identity(HighlightProcessContext context, StreamerConfig config,
+    /** 按环境和录像生成稳定的任务标识。 */
+    private HighlightJob identity(List<File> videos, StreamerConfig config,
                                   HighlightGame game) {
-        // 保持原批次摘要的 producerId/env 两段格式，避免升级后重传已准备的对象。
-        StringBuilder identity = new StringBuilder(environment).append('/').append(environment).append('/')
-                .append(config.getName()).append('/').append(new File(context.getRecordPath()).getName()).append('/').append(game);
-        for (File file : context.getSourceVideos()) {
+        StringBuilder identity = new StringBuilder(environment).append('/')
+                .append(config.getName()).append('/').append(videos.get(0).getParentFile().getName()).append('/').append(game);
+        for (File file : videos) {
             identity.append('/').append(file.getName()).append(':').append(file.length()).append(':').append(file.lastModified());
         }
         HighlightJob job = new HighlightJob();
         job.setJobId(DigestUtils.sha256Hex(identity.toString()));
-        job.setProducerId(environment);
         job.setStreamerName(config.getName());
         job.setCreatorName(config.getHighlightCreatorName());
         job.setGamePlayerName(config.getHighlightGamePlayerName());
-        job.setRecordedAt(new File(context.getRecordPath()).getName());
+        job.setRecordedAt(videos.get(0).getParentFile().getName());
         job.setGame(game);
-        job.setReviewPolicy(HighlightReviewPolicy.forGame(game));
+        if (game != null) { job.setReviewPolicy(HighlightReviewPolicy.forGame(game)); }
         return job;
     }
 }

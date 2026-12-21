@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.sh.engine.model.highlight.VideoInterval;
 import com.alibaba.fastjson.*;
 import com.alibaba.fastjson.serializer.SerializerFeature;
@@ -24,6 +25,7 @@ import java.util.zip.ZipOutputStream;
 
 /** 单任务阶段结果的恢复边界；不维护任务状态，不跨输入或算法版本复用判断。 */
 @Component
+@TaskMode
 public class HighlightReviewCheckpoint {
     /** 完成后只持久保留脱敏模型审计，原视频、图片与工作检查点均可精简。 */
     public void archiveAudits(File work, File target) throws IOException {

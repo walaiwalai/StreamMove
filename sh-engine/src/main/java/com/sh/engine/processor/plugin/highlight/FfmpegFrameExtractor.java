@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import org.apache.commons.exec.LogOutputStream;
 import java.util.regex.MatchResult;
 import com.sh.config.exception.ErrorEnum;
@@ -38,6 +39,7 @@ import java.util.regex.Pattern;
  * 统一使用 FFmpeg 输出内存单帧、粗扫关键帧和带时间戳的本地证据帧。
  */
 @Component
+@TaskMode
 @Slf4j
 public class FfmpegFrameExtractor {
     public static final class EvidenceFrame {

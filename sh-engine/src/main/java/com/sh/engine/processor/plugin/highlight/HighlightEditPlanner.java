@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.*;
 import com.alibaba.fastjson.serializer.SerializerFeature;
 import com.sh.config.utils.FileStoreUtil;
@@ -15,6 +16,7 @@ import static com.sh.engine.processor.plugin.highlight.HighlightModelClient.save
 
 /** 为已核验场景提出自然跳剪；复用审片检查点，不维护第二套任务进度。 */
 @Component
+@TaskMode
 public class HighlightEditPlanner {
     private static final String VERSION = "protected-gaps-v4";
     private static final int MAX_CUTS = HighlightEditPlan.MAX_RANGES - 1;

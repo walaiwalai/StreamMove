@@ -30,7 +30,7 @@ public class OfflineHighlightCompletionTest {
         configs.setAccessible(true); Object previous = configs.get(null);
         LoLVodHighLightCutPlugin plugin = new LoLVodHighLightCutPlugin();
         DriverHighlightDelivery delivery = mock(DriverHighlightDelivery.class);
-        when(delivery.deliver(any(), any(), any())).thenReturn(true, false);
+        when(delivery.deliver(any(), any())).thenReturn(true, false);
         set(AbstractHighlightCutPlugin.class, plugin, "delivery", delivery);
         WorkProcessStageProcessor processor = new WorkProcessStageProcessor();
         set(WorkProcessStageProcessor.class, processor, "videoProcessPlugins", Collections.singletonList(plugin));
@@ -48,7 +48,7 @@ public class OfflineHighlightCompletionTest {
             processor.processInternal(context);
             assertTrue(FileStatusModel.loadFromFile(directory.toString()).isFinishedPlugin(HighlightGame.LOL.getPlugin()));
             processor.processInternal(context);
-            verify(delivery, times(1)).deliver(any(), any(), any());
+            verify(delivery, times(1)).deliver(any(), any());
             assertEquals(1, context.getProcessedRecordFiles().size());
         } finally { configs.set(null, previous); StreamerInfoHolder.clear(); }
     }

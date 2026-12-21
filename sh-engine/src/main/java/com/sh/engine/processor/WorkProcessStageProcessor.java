@@ -76,7 +76,7 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
         if (deferred != null && context.getProcessedRecordFiles().isEmpty()) { throw deferred; }
     }
 
-    /** 插件执行完后统一发现目录媒体；历史成片仅在旧弹幕剪辑启用且完成时交付。 */
+    /** Driver 只向上传阶段交付录播文件，排除目录中残留的精彩成片。 */
     private List<File> processRecording(String path, StreamerConfig config) {
         if (!FileUtil.exist(path) || statusManager.isPathOccupied(path, StreamerInfoHolder.getCurStreamerName())) {
             return Collections.emptyList();
@@ -99,10 +99,8 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
             if (status.isFinishedPlugin(name) || !plugins.containsKey(name)) { continue; }
             status = runPlugin(path, ProcessPluginEnum.of(name), status);
         }
-        boolean includeLegacyHighlight = configuredPlugins.contains(ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType())
-                && status.isFinishedPlugin(ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType());
         List<File> files = VideoFileUtil.listRecordedFiles(path).stream()
-                .filter(file -> includeLegacyHighlight || !RecordConstant.HL_VIDEO.equals(file.getName()))
+                .filter(file -> !RecordConstant.HL_VIDEO.equals(file.getName()))
                 .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex).thenComparing(File::getName))
                 .collect(Collectors.toList());
         // 投稿完成按目录记录，不能跳过损坏的分片后把整场标为成功。

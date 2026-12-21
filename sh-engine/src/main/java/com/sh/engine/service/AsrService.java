@@ -24,7 +24,7 @@ public interface AsrService {
     /** 识别已提取的音频，时间戳加上源视频中的偏移秒数。 */
     List<AsrSegment> transcribeAudio(File audio, int offsetSeconds);
 
-    /** driver 和本地 Whisper 提取音频最多等待两分钟，旧云端实现沿用自己的时限。 */
+    /** 本地 Whisper 提取音频最多等待两分钟，旧云端实现沿用自己的时限。 */
     default int extractionTimeoutSeconds() {
         return AudioExtractCmd.TIMEOUT_SECONDS;
     }
@@ -45,7 +45,7 @@ public interface AsrService {
         }
         Path audio;
         try {
-            audio = Files.createTempFile("compute-input-", ".wav");
+            audio = Files.createTempFile("asr-input-", ".wav");
         } catch (IOException error) {
             throw new IllegalStateException("Cannot prepare ASR input", error);
         }

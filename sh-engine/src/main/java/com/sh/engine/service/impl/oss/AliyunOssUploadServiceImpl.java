@@ -7,9 +7,7 @@ import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSClientBuilder;
 import com.aliyun.oss.OSSException;
 import com.aliyun.oss.common.comm.Protocol;
-import com.aliyun.oss.model.DeleteVersionRequest;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
-import com.aliyun.oss.model.GenericRequest;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.OSSObject;
 import com.sh.config.exception.ErrorEnum;
@@ -29,7 +27,6 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLConnection;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.Date;
 
 /**
@@ -63,9 +60,6 @@ public class AliyunOssUploadServiceImpl implements OssUploadService {
     @Value("${aliyun.oss.access-key-secret:}")
     private String accessKeySecret;
 
-    public static final int URL_EXPIRATION_MINUTES = 60;
-
-    private static final String SHA256_METADATA = "sha256";
     private static final int REQUEST_TIMEOUT_MILLIS = 600_000;
     private OSS ossClient;
 
@@ -100,7 +94,7 @@ public class AliyunOssUploadServiceImpl implements OssUploadService {
     }
 
     @Override
-    public String uploadAndGetUrl(File file, String key) {
+    public String uploadAndGetUrl(File file, String key, int minutes) {
         OSS client = getClient();
         // Upload file
         ObjectMetadata metadata = new ObjectMetadata();
@@ -108,65 +102,11 @@ public class AliyunOssUploadServiceImpl implements OssUploadService {
         client.putObject(bucketName, key, file, metadata);
 
         // Generate signed URL
-        Date expiredDate = DateUtils.addMinutes(new Date(), URL_EXPIRATION_MINUTES);
-        return signDownload(key, null, expiredDate);
-    }
-
-    @Override
-    public String putImmutable(File file, String key, String sha256) throws IOException {
-        OSS oss = getClient();
-        if (!oss.doesObjectExist(bucketName, key)) {
-            ObjectMetadata metadata = new ObjectMetadata();
-            metadata.addUserMetadata(SHA256_METADATA, sha256);
-            metadata.setHeader("x-oss-forbid-overwrite", "true");
-            try {
-                log.info("Uploading immutable object, key: {}, bytes: {}", key, file.length());
-                oss.putObject(bucketName, key, file, metadata);
-                log.info("Immutable object uploaded, key: {}", key);
-            } catch (OSSException error) {
-                if (!"FileAlreadyExists".equals(error.getErrorCode())) { throw error; }
-            }
-        }
-        ObjectMetadata remote = oss.getObjectMetadata(bucketName, key);
-        if (remote.getContentLength() != file.length()
-                || !sha256.equals(remote.getUserMetadata().get(SHA256_METADATA))) {
-            throw new IOException("Immutable OSS object mismatch: " + key);
-        }
-        return remote.getVersionId();
-    }
-
-    @Override
-    public String signDownload(String key, String versionId, Date expiration) {
+        Date expiredDate = DateUtils.addMinutes(new Date(), minutes);
         GeneratePresignedUrlRequest request = new GeneratePresignedUrlRequest(bucketName, key);
         request.setMethod(HttpMethod.GET);
-        request.setExpiration(expiration);
-        if (versionId != null) {
-            request.setQueryParameter(Collections.singletonMap("versionId", versionId));
-        }
-        return getClient().generatePresignedUrl(request).toString();
-    }
-
-    @Override
-    public void deleteAndVerify(String key, String versionId) throws IOException {
-        OSS oss = getClient();
-        if (versionId != null) {
-            oss.deleteVersion(new DeleteVersionRequest(bucketName, key, versionId));
-        } else {
-            oss.deleteObject(bucketName, key);
-        }
-        GenericRequest check = new GenericRequest(bucketName, key);
-        if (versionId != null) { check.setVersionId(versionId); }
-        try {
-            oss.getObjectMetadata(check);
-            throw new IOException("OSS object still exists: " + key);
-        } catch (OSSException error) {
-            if (!isMissing(error)) { throw error; }
-        }
-    }
-
-    /** 只有对象或版本已不存在才算删除成功。 */
-    private static boolean isMissing(OSSException error) {
-        return "NoSuchKey".equals(error.getErrorCode()) || "NoSuchVersion".equals(error.getErrorCode());
+        request.setExpiration(expiredDate);
+        return client.generatePresignedUrl(request).toString();
     }
 
     @Override
@@ -212,8 +152,6 @@ public class AliyunOssUploadServiceImpl implements OssUploadService {
             return "audio/wav";
         } else if (fileName.endsWith(".mp3")) {
             return "audio/mpeg";
-        } else if (fileName.endsWith(".mp4")) {
-            return "video/mp4";
         }
         return "application/octet-stream";
     }

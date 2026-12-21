@@ -25,7 +25,11 @@ public class TaskDatabaseAutoConfigurationFilter implements AutoConfigurationImp
 
     @Override
     public boolean[] match(String[] candidates, AutoConfigurationMetadata metadata) {
-        boolean task = "task".equalsIgnoreCase(environment.getProperty("streammove.mode", "driver"));
+        String role = environment.getProperty("streammove.mode", "driver");
+        boolean task = "task".equalsIgnoreCase(role);
+        if (!task && !"driver".equalsIgnoreCase(role)) {
+            throw new IllegalArgumentException("streammove.mode must be driver or task");
+        }
         boolean[] matches = new boolean[candidates.length];
         for (int i = 0; i < candidates.length; i++) {
             matches[i] = !task || !DATABASE_CONFIGURATIONS.contains(candidates[i]);

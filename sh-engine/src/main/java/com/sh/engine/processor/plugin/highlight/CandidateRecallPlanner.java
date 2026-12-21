@@ -1,6 +1,8 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import java.util.stream.Collectors;
+import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Combat;
 import com.sh.engine.model.highlight.core.HighlightEvidence.Event;
@@ -23,8 +25,9 @@ import java.text.SimpleDateFormat;
 import java.time.DateTimeException;
 import java.util.*;
 
-/** driver 只召回候选，合并在整场时间轴上执行，因此上下文可跨分片。 */
+/** 本地召回候选，合并在整场时间轴上执行，因此上下文可跨分片。 */
 @Component
+@TaskMode
 @Slf4j
 public class CandidateRecallPlanner {
     private static final int[] KILL_POINTS = {0, 14, 34, 48, 58};
@@ -41,12 +44,12 @@ public class CandidateRecallPlanner {
     private static final int REACTION_TAIL_SECONDS = 5;
 
     /** 按断流分段召回，弹幕只解析一次。英雄联盟对时失败时仅使用游戏画面。 */
-    List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
+    public List<Window> recall(HighlightProcessContext context, List<SeiMediaClock.Source> sources,
                         List<Frame> samples, HighlightGame game, String player) throws IOException {
         Files.createDirectories(context.getWorkDirectory().toPath());
         RemoteHighlightRules rules = RemoteHighlightRules.forGame(game, player);
         List<Window> windows = new ArrayList<>();
-        File chat = new File(context.getRecordPath(), "damaku.txt");
+        File chat = new File(context.getSourceVideos().get(0).getParentFile(), RecordConstant.DAMAKU_TXT_ALL_FILE);
         ChatTimeBasis alignment = Files.notExists(chat.toPath(), LinkOption.NOFOLLOW_LINKS) ? ChatTimeBasis.NONE
                 : sources.stream().allMatch(source -> source.getAnchors().isEmpty())
                 ? ChatTimeBasis.RECORDER_RELATIVE : ChatTimeBasis.SEI;
@@ -89,8 +92,7 @@ public class CandidateRecallPlanner {
         }
         log.info("Chat alignment selected, path: {}, timeBasis: {}", context.getRecordPath(), alignment);
         List<Window> selected = mergeAndLimit(windows);
-        FileStoreUtil.saveAtomically(new File(context.getWorkDirectory(), "candidate-danmaku.json"),
-                alignedChat(rows, selected));
+        alignChat(rows, selected);
         FileStoreUtil.saveAtomically(new File(context.getWorkDirectory(), "recall.json"), selected);
         FileStoreUtil.saveAtomically(new File(context.getWorkDirectory(), "clock.json"), sources);
         FileStoreUtil.saveAtomically(new File(context.getWorkDirectory(), "chat-alignment.json"), alignment);
@@ -114,25 +116,18 @@ public class CandidateRecallPlanner {
         return start != null && position.getIndex() == name.length() ? start.getTime() : null;
     }
 
-    /** 只传交付区间的弹幕，换算为候选内时间。 */
-    private List<HighlightEvidence.ChatLine> alignedChat(List<HighlightEvidence.ChatLine> rows, List<Window> windows) {
-        List<HighlightEvidence.ChatLine> result = new ArrayList<>();
-        for (int index = 0; index < windows.size(); index++) {
-            Window window = windows.get(index);
-            String id = String.format(Locale.ROOT, "c%03d", index + 1);
+    /** 将整场弹幕按窗口换算到本地候选时间轴。 */
+    private void alignChat(List<HighlightEvidence.ChatLine> rows, List<Window> windows) {
+        for (Window window : windows) {
             for (HighlightEvidence.ChatLine row : rows) {
                 if (row.getSecond() < window.start || row.getSecond() >= window.end) { continue; }
                 HighlightEvidence.ChatLine chat = new HighlightEvidence.ChatLine();
-                chat.setCandidateId(id);
                 chat.setSecond(row.getSecond() - window.start);
                 chat.setText(row.getText());
                 chat.setTimeBasis(row.getTimeBasis());
-                result.add(chat);
+                window.chat.add(chat);
             }
         }
-        result.sort(Comparator.comparing(HighlightEvidence.ChatLine::getCandidateId)
-                .thenComparingDouble(HighlightEvidence.ChatLine::getSecond));
-        return result;
     }
 
     /** 先独立评价各个变化点和反应峰。延迟的第二次反应只能扩大上下文。 */
@@ -282,7 +277,7 @@ public class CandidateRecallPlanner {
         return selected;
     }
 
-    /** 整场时间轴窗口，不绑定不存在的 Mac 路径。 */
+    /** 整场时间轴上的候选窗口。 */
     @Getter
     public static final class Window {
         private final double start;
@@ -292,6 +287,7 @@ public class CandidateRecallPlanner {
         private int gameScore;
         private double anchor;
         private double segmentStart;
+        private final List<HighlightEvidence.ChatLine> chat = new ArrayList<>();
         private final SortedSet<Double> events = new TreeSet<>();
         private final SortedSet<Double> reactions = new TreeSet<>();
         public Window(double start, double end, double score, String reason) {

@@ -1,5 +1,6 @@
 package com.sh.engine.processor.plugin.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.*;
 import com.sh.config.utils.FileStoreUtil;
 import com.sh.engine.model.highlight.core.HighlightClipReview.ImageEvidence;
@@ -17,6 +18,7 @@ import com.sh.engine.model.highlight.core.HighlightEvidence.Frame;
 
 /** 审片与文案共用的模型协议、完整响应检查及脱敏审计边界。 */
 @Component
+@TaskMode
 public class HighlightModelClient {
     static final String GRADE_INSTRUCTIONS = "给出五个整数的grades数组[处境,变化,结果,连贯,回应]，各档须由所引编号支持。处境0不明1有开头2有挑战、压力或预期；变化0重复1普通动作2两次独立行动、目标变化或改变前文的回应3带压力或明确反差；结果0缺失1局部2代价、完成或完整回应；连贯0无关1有间隔2完整；回应0无1精确复述或直接回答。弹幕数量不加分。";
     @Resource private LlmService llm;

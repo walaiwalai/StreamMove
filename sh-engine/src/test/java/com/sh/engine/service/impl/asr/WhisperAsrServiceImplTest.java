@@ -1,9 +1,5 @@
 package com.sh.engine.service.impl.asr;
 
-import cn.hutool.extra.spring.SpringUtil;
-import org.springframework.context.ApplicationContext;
-import org.springframework.context.support.StaticApplicationContext;
-import org.springframework.core.env.MapPropertySource;
 
 import com.sh.engine.model.asr.AsrSegment;
 import com.sh.engine.service.AsrService;
@@ -14,23 +10,7 @@ import java.util.*;
 import static org.junit.Assert.*;
 
 public class WhisperAsrServiceImplTest {
-    private ApplicationContext previousContext;
-    private StaticApplicationContext roleContext;
-    @org.junit.Before
-    public void taskRole() {
-        previousContext = SpringUtil.getApplicationContext();
-        roleContext = new StaticApplicationContext();
-        roleContext.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role",
-                java.util.Collections.singletonMap("streammove.mode", "task")));
-        new SpringUtil().setApplicationContext(roleContext);
-    }
-    @org.junit.After
-    public void restoreRole() {
-        new SpringUtil().setApplicationContext(previousContext);
-        roleContext.close();
-    }
-
-    @Test public void transcribesDownloadedAudioWithoutRunningFfmpeg() throws Exception {
+    @Test public void transcribesLocalAudioWithoutRunningFfmpeg() throws Exception {
         try (okhttp3.mockwebserver.MockWebServer server = new okhttp3.mockwebserver.MockWebServer()) {
             server.start();
             WhisperAsrServiceImpl service = new WhisperAsrServiceImpl();
@@ -99,7 +79,7 @@ public class WhisperAsrServiceImplTest {
         assertEquals("Speech", rows.get(0).getEvent());
         assertNull(rows.get(1).getEmotion());
         assertNull(rows.get(1).getEvent());
-        // ASR cache and JSON evidence use the same DTO.
+        // ASR evidence survives JSON serialization.
         List<AsrSegment> restored = com.alibaba.fastjson.JSON.parseArray(
                 com.alibaba.fastjson.JSON.toJSONString(rows), AsrSegment.class);
         assertEquals(rows, restored);
@@ -107,7 +87,8 @@ public class WhisperAsrServiceImplTest {
     @Test public void whisperSelectionDoesNotRegisterTwoAsrProviders() {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Collections.singletonMap("asr.provider", "whisper")));
-            context.getBeanFactory().registerSingleton("computeTasks", org.mockito.Mockito.mock(com.sh.engine.task.ComputeTasks.class));
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role",
+                    Collections.singletonMap("streammove.mode", "task")));
             context.register(WhisperAsrServiceImpl.class, AliyunAsrServiceImpl.class); context.refresh();
             assertEquals(1, context.getBeansOfType(AsrService.class).size());
             assertTrue(context.getBean(AsrService.class) instanceof WhisperAsrServiceImpl);

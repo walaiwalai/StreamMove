@@ -1,5 +1,6 @@
 package com.sh.engine.task.highlight;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONException;
 import com.sh.config.utils.FileStoreUtil;
@@ -17,47 +18,55 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-/** Mac 本地任务目录与回执，剪辑和发布进度只保存在原 fileStatus.json。 */
+/** Mac 本地任务目录与索引，剪辑和发布进度只保存在原 fileStatus.json。 */
 @Component
+@TaskMode
 @Slf4j
 public class TaskLocalFiles {
-    static final Path LEGACY_INPUT = Paths.get(RecordConstant.RECORD_METADATA_DIRECTORY, "input.json");
     static final String EDITION = "edition.json";
     static final String REVIEW_AUDIT = "review-audit.zip";
     private static final String COVER_FILE = FilenameUtils.getBaseName(RecordConstant.HL_VIDEO) + "#1.jpg";
     private static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(1);
     @Value("${sh.video-save.path}/.highlight-tasks") private Path root;
 
-    /** 接管完成后沿用 driver 的主播和录制时间。旧回执没有主播名，继续从原目录恢复。 */
-    Path directory(HighlightReceipt receipt) throws IOException {
-        receipt.validate(receipt.getJobId());
-        String name = receipt.getStreamerName();
-        if (name == null) { return staging(receipt); }
+    /** 接收完成后沿用 driver 的主播和录制时间。 */
+    Path directory(LocalHighlightTask task) throws IOException {
+        task.validate(task.getJobId());
+        String name = task.getStreamerName();
         if (name.trim().isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")) {
-            throw new IOException("Invalid highlight recording directory name");
+            throw new IllegalArgumentException("Invalid highlight recording directory name");
         }
-        return checkedDirectory(root.getParent().resolve(name), receipt.getRecordedAt());
+        return checkedDirectory(root.getParent().resolve(name), task.getRecordedAt());
     }
 
-    /** 尚未收齐的候选按任务隔离，继续复用原下载重试和过期回收。 */
-    Path staging(HighlightReceipt receipt) throws IOException {
-        return checkedDirectory(root.resolve(receipt.getJobId()), receipt.getRecordedAt());
+    /** 尚未收齐的原片按任务隔离，继续复用原下载重试和过期回收。 */
+    Path staging(LocalHighlightTask task) throws IOException {
+        return checkedDirectory(root.resolve(task.getJobId()), task.getRecordedAt());
+    }
+
+    /** 索引与暂存目录必须属于本机，不能沿链接读写其他任务的进度。 */
+    private void checkRoot() throws IOException {
+        if (Files.isSymbolicLink(root)) { throw new IOException("Refusing linked task index: " + root); }
     }
 
     /** 下载、恢复和清理均不得沿链接进入其他场次或录像根目录以外。 */
     private Path checkedDirectory(Path parent, String recordedAt) throws IOException {
+        checkRoot();
         Path record = parent.resolve(recordedAt);
-        if (Files.isSymbolicLink(root) || Files.isSymbolicLink(parent) || Files.isSymbolicLink(record)
+        if (Files.isSymbolicLink(parent) || Files.isSymbolicLink(record)
                 || Files.isSymbolicLink(record.resolve(RecordConstant.RECORD_METADATA_DIRECTORY))
                 || Files.isSymbolicLink(record.resolve(".highlight-work"))) {
             throw new IOException("Refusing linked highlight recording directory: " + record);
         }
+        if (Files.exists(parent) && !Files.isDirectory(parent)) {
+            throw new IOException("Recording parent is not a directory: " + parent);
+        }
         return record;
     }
 
-    /** 接管或恢复前检查本场已有文件，避免候选、进度、成片或封面通过链接读写其他场次。 */
-    Path checkedDescriptor(Path record, HighlightReceipt receipt) throws IOException {
-        Path input = descriptor(record, receipt);
+    /** 接收或恢复前检查本场已有文件，避免素材、进度、成片或封面通过链接读写其他场次。 */
+    Path checkedDescriptor(Path record, LocalHighlightTask task) throws IOException {
+        Path input = descriptor(record, task);
         if (Files.isDirectory(record) && (record.startsWith(root) || Files.exists(input, LinkOption.NOFOLLOW_LINKS))) {
             try (Stream<Path> links = Files.find(record, Integer.MAX_VALUE, (file, attrs) -> attrs.isSymbolicLink())) {
                 if (links.findAny().isPresent()) { throw new IOException("Refusing linked highlight content: " + record); }
@@ -67,12 +76,11 @@ public class TaskLocalFiles {
     }
 
     /** 用描述文件名标明场次归属，回收不依赖 JSON 内容完好。 */
-    private Path descriptor(Path record, HighlightReceipt receipt) {
-        return receipt.getStreamerName() == null ? record.resolve(LEGACY_INPUT)
-                : record.resolve(RecordConstant.RECORD_METADATA_DIRECTORY).resolve(receipt.getJobId() + ".json");
+    private Path descriptor(Path record, LocalHighlightTask task) {
+        return record.resolve(RecordConstant.RECORD_METADATA_DIRECTORY).resolve(task.getJobId() + ".json");
     }
 
-    /** 已接管输入的保留期限从不可变描述落盘算起，不因重试延长。 */
+    /** 已接收输入的保留期限从不可变描述落盘算起，不因重试延长。 */
     boolean expired(Path accepted) throws IOException {
         return Files.isRegularFile(accepted) && System.currentTimeMillis() - Files.getLastModifiedTime(accepted).toMillis()
                 >= RETENTION_MILLIS;
@@ -93,7 +101,7 @@ public class TaskLocalFiles {
         if (Files.exists(work)) { FileUtils.deleteDirectory(work.toFile()); }
     }
 
-    /** 回执独立于素材目录，临时写入文件不参与调度。 */
+    /** 索引独立于素材目录，临时写入文件不参与调度。 */
     List<Path> pending() throws IOException {
         List<Path> files = new ArrayList<>();
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) { return files; }
@@ -101,51 +109,48 @@ public class TaskLocalFiles {
             for (Path path : entries) {
                 if (path.getFileName().toString().matches("[a-f0-9]{64}\\.json")
                         && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                    files.add(path);
+                    String id = FilenameUtils.getBaseName(path.getFileName().toString());
+                    if (Files.isRegularFile(root.resolve(id + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+                        Files.deleteIfExists(path);
+                    }
+                    else { files.add(path); }
                 }
             }
         }
         return files;
     }
 
-    /** 接管确认可能已送达，即使整个素材目录丢失也不能重新下载。 */
-    Path intake(String id) {
-        return root.resolve(id + ".receiving");
+    /** 请求移除前崩溃或 driver 重发时，已接收的批次不能回源。 */
+    boolean received(String id) throws IOException {
+        checkRoot();
+        return Files.isRegularFile(root.resolve(id + ".json"), LinkOption.NOFOLLOW_LINKS)
+                || Files.isRegularFile(root.resolve(id + ".done"), LinkOption.NOFOLLOW_LINKS);
     }
 
-    /** 请求移除前崩溃或 driver 重发时，已接管的批次不能回源。 */
-    boolean received(String id) {
-        return Files.exists(root.resolve(id + ".json")) || Files.exists(root.resolve(id + ".done"));
-    }
-
-    /** 确认成功后原子开放给精剪；终态覆盖同一份回执，重启只补发结果。 */
-    void save(HighlightReceipt receipt) throws IOException {
-        String id = receipt.getJobId();
-        receipt.validate(id);
+    /** 原子写入本地索引，终态移出待处理列表并保留用于去重。 */
+    void save(LocalHighlightTask task) throws IOException {
+        String id = task.getJobId();
+        task.validate(id);
+        checkRoot();
         Path target = root.resolve(id + ".json");
-        if (receipt.getOutcome() == null) {
-            Files.move(intake(id), target, StandardCopyOption.ATOMIC_MOVE);
+        if (task.getOutcome() == null) {
+            FileStoreUtil.saveAtomically(target.toFile(), task);
+            return;
+        }
+        FileStoreUtil.saveAtomically(root.resolve(id + ".done").toFile(), task);
+        if (Files.deleteIfExists(target)) {
             FileStoreUtil.forceDirectory(root);
-        } else {
-            FileStoreUtil.saveAtomically(target.toFile(), receipt);
-            Files.deleteIfExists(intake(id));
         }
     }
 
-    /** 已交付回执保留至本地回收，防止原请求在网络超时后重放。 */
-    void sent(String id) throws IOException {
-        Files.move(root.resolve(id + ".json"), root.resolve(id + ".done"), StandardCopyOption.ATOMIC_MOVE);
-        FileStoreUtil.forceDirectory(root);
-    }
-
-    /** 跳过正在接收、精剪、重试或尚未回执的批次。清理无需读取插件和发布进度。 */
+    /** 跳过正在接收、精剪或重试的批次。清理无需读取插件和发布进度。 */
     public void cleanup(Set<String> downloading) throws IOException {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) { return; }
         long cutoff = System.currentTimeMillis() - RETENTION_MILLIS;
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
             for (Path path : entries) {
                 String name = path.getFileName().toString();
-                if (Files.isSymbolicLink(path) || !name.matches("[a-f0-9]{64}(\\.(done|receiving))?")) { continue; }
+                if (Files.isSymbolicLink(path) || !name.matches("[a-f0-9]{64}(\\.done)?")) { continue; }
                 String id = FilenameUtils.getBaseName(name);
                 if (downloading.contains(id) || Files.exists(root.resolve(id + ".json"))) { continue; }
                 try {
@@ -157,22 +162,20 @@ public class TaskLocalFiles {
         }
     }
 
-    /** 批次目录只存临时下载和旧任务。新场次由回执定位，回执自身独立保留一天。 */
+    /** 批次目录只存临时下载。场次由本地索引定位，索引独立保留一天。 */
     private void cleanupEntry(Path path, String id, long cutoff) throws IOException {
         if (path.getFileName().toString().equals(id)) {
             if (oldEnough(path, cutoff)) { FileUtils.deleteDirectory(path.toFile()); }
             return;
         }
-        HighlightReceipt receipt = JSON.parseObject(Files.readAllBytes(path), HighlightReceipt.class);
-        if (receipt == null) { throw new IOException("Empty highlight receipt"); }
-        receipt.validate(id);
-        if (receipt.getStreamerName() != null) {
-            Path record = directory(receipt);
-            Path input = descriptor(record, receipt);
-            if (Files.isRegularFile(input, LinkOption.NOFOLLOW_LINKS)) {
-                if (!oldEnough(record, cutoff)) { return; }
-                removeRecording(record, input);
-            }
+        LocalHighlightTask task = JSON.parseObject(Files.readAllBytes(path), LocalHighlightTask.class);
+        if (task == null) { throw new IOException("Empty highlight task"); }
+        task.validate(id);
+        Path record = directory(task);
+        Path input = descriptor(record, task);
+        if (Files.isRegularFile(input, LinkOption.NOFOLLOW_LINKS)) {
+            if (!oldEnough(record, cutoff)) { return; }
+            removeRecording(record, input);
         }
         if (oldEnough(path, cutoff)) { Files.delete(path); }
     }
@@ -180,6 +183,13 @@ public class TaskLocalFiles {
     /** 仅回收本任务产物，同目录的普通录像与其他场次不受影响。 */
     private void removeRecording(Path record, Path input) throws IOException {
         FileUtils.deleteDirectory(record.resolve(".highlight-work").toFile());
+        Path danmaku = record.resolve(LocalDanmakuRenderer.OUTPUT);
+        if (Files.isDirectory(danmaku, LinkOption.NOFOLLOW_LINKS)) {
+            try (DirectoryStream<Path> videos = Files.newDirectoryStream(danmaku, RecordConstant.DAMAKU_FILE_PREFIX + "P*.mp4")) {
+                for (Path video : videos) { Files.delete(video); }
+            }
+            deleteIfEmpty(danmaku);
+        }
         for (UploadPlatformEnum platform : UploadPlatformEnum.values()) {
             if (!UploadPlatformEnum.isHighlightOnly(platform.getType())) { continue; }
             Path cover = record.resolve(platform.getType() + "-cover");
@@ -204,7 +214,7 @@ public class TaskLocalFiles {
         }
     }
 
-    /** 按目录或回执文件的创建时间回收，不依赖内部进度是否可解析。 */
+    /** 按目录或索引文件的创建时间回收，不依赖内部进度是否可解析。 */
     private boolean oldEnough(Path job, long cutoff) throws IOException {
         long created = Files.readAttributes(job, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).creationTime().toMillis();
         return created > 0 && created <= cutoff;

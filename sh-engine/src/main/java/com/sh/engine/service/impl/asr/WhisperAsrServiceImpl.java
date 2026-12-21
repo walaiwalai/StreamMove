@@ -1,12 +1,10 @@
 package com.sh.engine.service.impl.asr;
 
+import com.sh.config.configuration.TaskMode;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.engine.model.asr.AsrSegment;
-import com.sh.config.utils.EnvUtil;
-import com.sh.engine.task.ComputeTasks;
-import com.sh.engine.task.TaskType;
 import com.sh.engine.service.AsrService;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,15 +17,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import javax.annotation.Resource;
 
 /** Whisper 兼容 HTTP 转写（含 SenseVoice）；仅处理调用方已经召回的候选范围。 */
 @Service
+@TaskMode
 @ConditionalOnProperty(name = "asr.provider", havingValue = "whisper")
 public class WhisperAsrServiceImpl implements AsrService {
     private static final int CAPACITY_WAIT_SECONDS = 30;
-    private final Semaphore localCapacity = new Semaphore(TaskType.ASR.getThreads());
-    @Resource private ComputeTasks computeTasks;
+    private final Semaphore localCapacity = new Semaphore(1);
     @Value("${asr.whisper.url:}")
     private String url;
 
@@ -37,9 +34,6 @@ public class WhisperAsrServiceImpl implements AsrService {
 
     @Override
     public List<AsrSegment> transcribeAudio(File audio, int offsetSeconds) {
-        if (!EnvUtil.isTaskMode()) {
-            return computeTasks.transcribeAudio(audio, offsetSeconds);
-        }
         if (audio == null || !audio.isFile() || offsetSeconds < 0 || url.trim().isEmpty()) {
             throw new IllegalArgumentException("Invalid Whisper audio or service URL");
         }

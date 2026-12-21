@@ -7,6 +7,7 @@ import com.sh.config.utils.*;
 import com.sh.engine.constant.*;
 import com.sh.engine.model.highlight.core.*;
 import com.sh.engine.processor.plugin.highlight.*;
+import com.sh.engine.processor.plugin.highlight.analysis.SeiMediaClock;
 import com.sh.engine.model.ffmpeg.MediaCmd;
 import com.sh.engine.service.VideoMergeService;
 import com.sh.engine.processor.uploader.UploadRequest;
@@ -14,7 +15,6 @@ import com.sh.engine.processor.uploader.Uploader;
 import com.sh.engine.processor.uploader.UploaderFactory;
 import org.apache.commons.io.FileUtils;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import java.io.*;
@@ -33,8 +33,7 @@ import static org.mockito.ArgumentMatchers.*;
 public class HighlightTaskHandlerTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private HighlightTaskHandler handler;
-    private CandidateDownloader downloader;
-    private HighlightTaskQueue queue;
+    private RecordingDownloader downloader;
     private LocalHighlightReviewer reviewer;
     private HighlightHeadlineWriter headlineWriter;
     private VideoMergeService merger;
@@ -42,6 +41,8 @@ public class HighlightTaskHandlerTest {
     private Path root;
     private final TaskLocalFiles files = new TaskLocalFiles();
     private HighlightJob job;
+    private final CandidateRecallPlanner planner = mock(CandidateRecallPlanner.class);
+    private final HighlightTimelineProvider timeline = mock(HighlightTimelineProvider.class);
 
     @Before public void setup() throws Exception {
         fixture = temp.newFile("fixture.mp4");
@@ -50,14 +51,19 @@ public class HighlightTaskHandlerTest {
                 "-t", "12", "-c:v", "libx264", "-c:a", "aac", fixture.toString());
         root = temp.newFolder("download", ".highlight-tasks").toPath();
         handler = new HighlightTaskHandler();
-        downloader = mock(CandidateDownloader.class);
-        queue = mock(HighlightTaskQueue.class);
+        downloader = mock(RecordingDownloader.class);
         reviewer = mock(LocalHighlightReviewer.class);
         headlineWriter = mock(HighlightHeadlineWriter.class); set(handler, "headlineWriter", headlineWriter);
         merger = mock(VideoMergeService.class);
-        set(handler, "downloader", downloader); set(handler, "queue", queue); set(handler, "reviewer", reviewer); set(handler, "videoMergeService", merger);
+        set(handler, "downloader", downloader); set(handler, "reviewer", reviewer); set(handler, "videoMergeService", merger);
         set(files, "root", root);
         set(handler, "localFiles", files);
+        set(handler, "clock", new SeiMediaClock());
+        set(handler, "timeline", timeline);
+        set(handler, "planner", planner);
+        set(handler, "cutter", new CandidateMediaCutter());
+        when(planner.recall(any(), anyList(), anyList(), any(), any())).thenReturn(
+                Collections.singletonList(new CandidateRecallPlanner.Window(0, 12, 1, "fixture")));
         set(handler, "reviewFiles", new HighlightReviewCheckpoint());
         HighlightAdvertisementMaskDetector masks = mock(HighlightAdvertisementMaskDetector.class);
         when(masks.detect(anyList(), any(), anySet())).thenReturn(HighlightMaskPlan.empty());
@@ -81,31 +87,67 @@ public class HighlightTaskHandlerTest {
         });
     }
 
-    @Test public void uposFailureRequestsOnlyThatAssetAndNeverAcknowledgesIt() throws Exception {
-        HighlightJob.Asset video = job.assets().get(0);
-        video.setKey("upos/" + job.getJobId() + "/" + video.getFilename());
-        video.setVersionId(null);
-        video.setUposAuth("temp-token");
-        video.setDownloadUrl("https://upos-test.bilivideo.com/test");
-        doReturn(false).when(downloader).download(any(), any());
-        doThrow(new IllegalStateException("retry")).when(queue).refreshAsset(job, video);
-        try { handler.prepare(job); fail("failed video was accepted"); }
-        catch (IllegalStateException retry) { assertEquals("retry", retry.getMessage()); }
-        verify(queue).refreshAsset(job, video);
-        verify(queue, never()).confirmTakeover(any());
-        assertFalse(Files.exists(descriptor()));
+    @Test public void localDanmakuUsesDownloadedChatWithoutReplacingSourceOrPublishing() throws Exception {
+        job.setStreamerName("O'Brien: 直播[测试], 01");
+        set(handler, "danmakuRenderer", new LocalDanmakuRenderer());
+        job.setGame(null);
+        job.setReviewPolicy(null);
+        job.getDanmakuTracks().put("P01.mp4", new FileStatusModel.VideoMetaInfo(12, 160, 90, 1000, 1012));
+        Path chat = Files.write(temp.newFile("damaku.txt").toPath(),
+                Arrays.asList("1__SEP__1001__SEP__hello__SEP__ffffff", "12__SEP__1012__SEP__next__SEP__ffffff"));
+        HighlightJob.Asset asset = new HighlightJob.Asset();
+        asset.setFilename(HighlightJob.DANMAKU_FILE);
+        asset.setBytes(Files.size(chat));
+        asset.setSha256(FileStoreUtil.sha256(chat.toFile()));
+        asset.setDownloadUrl("https://oss.example.test/chat");
+        asset.setDownloadExpiresAt(Long.MAX_VALUE);
+        job.setDanmaku(asset);
+        doAnswer(call -> {
+            Files.copy(chat, (Path) call.getArgument(1));
+            return true;
+        }).when(downloader).download(eq(asset), any());
+        LocalHighlightTask task = handler.prepare(job);
+        assertEquals(LocalHighlightTask.Outcome.DELIVERED, handler.handle(task).getOutcome());
+        Path inputs = directory().resolve(".highlight-work/inputs");
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), inputs.resolve("P01.mp4")));
+        String subtitles = new String(Files.readAllBytes(inputs.resolve("P01.mp4.ass")), StandardCharsets.UTF_8);
+        assertTrue(subtitles.contains("hello"));
+        assertFalse(subtitles.contains("next"));
+        Path rendered = directory().resolve("danmaku/带弹幕-P01.mp4");
+        assertEquals(12, MediaCmd.duration(rendered.toFile()), .25);
+        verifyZeroInteractions(timeline, reviewer, merger);
+        assertFalse(Files.exists(directory().resolve("highlight.mp4")));
     }
 
-    @Test public void editingCannotDownloadOrAcknowledgeAnUnpreparedJob() throws Exception {
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        verifyZeroInteractions(downloader, queue, reviewer, merger);
+    @Test public void scansDownloadedOriginalLocallyAndStopsWhenNoCandidatesAreFound() throws Exception {
+        when(planner.recall(any(), anyList(), anyList(), any(), any())).thenReturn(Collections.emptyList());
+        LocalHighlightTask task = handler.prepare(job);
+        verifyZeroInteractions(timeline);
+        assertEquals(LocalHighlightTask.Outcome.NO_HIGHLIGHT, handler.handle(task).getOutcome());
+        ArgumentCaptor<HighlightProcessContext> input = ArgumentCaptor.forClass(HighlightProcessContext.class);
+        verify(timeline).scan(input.capture(), eq(HighlightGame.LOL), anyList());
+        assertEquals(directory().resolve(".highlight-work/inputs/P01.mp4").toFile(), input.getValue().getSourceVideos().get(0));
+        verifyZeroInteractions(reviewer, merger);
+    }
+
+    @Test public void unavailableUposVideoEndsThisBatchWithoutEditing() throws Exception {
+        doReturn(false).when(downloader).download(any(), any());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
+        assertFalse(Files.exists(descriptor()));
+        verifyZeroInteractions(reviewer, merger);
+    }
+
+
+    @Test public void editingCannotDownloadAnUnpreparedJob() throws Exception {
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
+        verifyZeroInteractions(downloader, reviewer, merger);
     }
 
     @Test public void rejectsUnsafeNamesAndOccupiedDriverRecordBeforeDownload() throws Exception {
         for (String unsafe : Arrays.asList("..", "../outside", "/outside", "a\\b", ".highlight-tasks")) {
             job.setStreamerName(unsafe);
             try { handler.prepare(job); fail("Unsafe recording path accepted"); }
-            catch (IOException expected) { assertTrue(expected.getMessage().contains("directory name")); }
+            catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("directory name")); }
         }
         job.setStreamerName("主播");
         Path outside = temp.newFolder("outside").toPath();
@@ -117,7 +159,16 @@ public class HighlightTaskHandlerTest {
         try { handler.prepare(job); fail("Existing driver output adopted"); }
         catch (IOException expected) { assertArrayEquals(new byte[]{1}, Files.readAllBytes(original)); }
         assertFalse(Files.exists(directory().resolve("fileStatus.json")));
-        verifyZeroInteractions(downloader, queue);
+        verifyZeroInteractions(downloader);
+    }
+
+    @Test public void completePartialFileRemainsUsableAfterAuthorizationExpires() throws Exception {
+        job.getVideos().get(0).setDownloadExpiresAt(1);
+        Path work = root.resolve(job.getJobId()).resolve(job.getRecordedAt()).resolve(".highlight-work/inputs");
+        Files.copy(fixture.toPath(), Files.createDirectories(work).resolve("P01.mp4.part"));
+        set(handler, "downloader", new RecordingDownloader());
+        assertNull(handler.prepare(job).getOutcome());
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
     }
 
     @Test public void occupiedRecordingDuringDownloadKeepsStagedInputsForRetry() throws Exception {
@@ -134,12 +185,10 @@ public class HighlightTaskHandlerTest {
             try { fail("Conflict consumed request: " + handler.prepare(job).getOutcome()); }
             catch (IOException expected) { assertArrayEquals(new byte[]{1}, Files.readAllBytes(original)); }
         }
-        verify(queue, never()).confirmTakeover(any());
         Files.delete(original);
         Files.delete(directory());
         files.save(handler.prepare(job));
         assertTrue(Files.isRegularFile(descriptor()));
-        verify(queue).confirmTakeover(job);
         verify(downloader).download(any(), any());
     }
 
@@ -154,7 +203,6 @@ public class HighlightTaskHandlerTest {
         }).when(downloader).download(any(), any());
         try { handler.prepare(job); fail("Staged inputs moved through a linked directory"); }
         catch (IOException expected) { assertFalse(Files.exists(outside.resolve(job.getRecordedAt()))); }
-        verify(queue, never()).confirmTakeover(any());
     }
 
     @Test public void refusesLinkedInputDirectoryBeforeDownload() throws Exception {
@@ -162,11 +210,11 @@ public class HighlightTaskHandlerTest {
         Path outside = temp.newFolder("other-recording").toPath();
         Files.createSymbolicLink(Files.createDirectories(work).resolve("inputs"), outside);
         try { handler.prepare(job); fail("Download followed a linked input directory"); }
-        catch (IOException expected) { assertFalse(Files.exists(outside.resolve("c001.mp4"))); }
-        verifyZeroInteractions(downloader, queue);
+        catch (IOException expected) { assertFalse(Files.exists(outside.resolve("P01.mp4"))); }
+        verifyZeroInteractions(downloader);
     }
 
-    @Test public void refusesMetadataLinkedDuringDownloadBeforeSavingOrConfirming() throws Exception {
+    @Test public void refusesMetadataLinkedDuringDownloadBeforeSaving() throws Exception {
         Path staging = root.resolve(job.getJobId()).resolve(job.getRecordedAt());
         Path outside = temp.newFolder("other-recording").toPath();
         doAnswer(call -> {
@@ -180,26 +228,23 @@ public class HighlightTaskHandlerTest {
         catch (IOException expected) { assertTrue(expected.getMessage().contains("linked")); }
         assertFalse(Files.exists(outside.resolve(job.getJobId() + ".json")));
         assertFalse(Files.exists(staging.resolve("fileStatus.json")));
-        assertFalse(Files.exists(files.intake(job.getJobId())));
         assertFalse(Files.exists(directory()));
-        verify(queue, never()).confirmTakeover(any());
     }
 
     @Test public void refusesAnotherRecordingsMediaAsCompletedOutput() throws Exception {
-        HighlightReceipt receipt = handler.prepare(job);
+        LocalHighlightTask task = handler.prepare(job);
         Files.createSymbolicLink(directory().resolve("highlight.mp4"), fixture.toPath());
-        try { handler.handle(receipt); fail("Linked media accepted as completed output"); }
+        try { handler.handle(task); fail("Linked media accepted as completed output"); }
         catch (IOException expected) { assertTrue(Files.isDirectory(directory().resolve(".highlight-work"))); }
         verifyZeroInteractions(reviewer, merger);
     }
 
-    @Test public void restoresFromReceiptAndExpiresOnlyTheOwnedRecording() throws Exception {
+    @Test public void restoresFromIndexAndExpiresOnlyTheOwnedRecording() throws Exception {
         job.setStreamerName("主播（测试）");
         job.setCreatorName("公开昵称");
         files.save(handler.prepare(job));
-        HighlightReceipt saved = JSON.parseObject(Files.readAllBytes(files.pending().get(0)), HighlightReceipt.class);
+        LocalHighlightTask saved = JSON.parseObject(Files.readAllBytes(files.pending().get(0)), LocalHighlightTask.class);
         files.save(handler.handle(saved));
-        files.sent(job.getJobId());
         Path output = directory().resolve("highlight.mp4");
         assertEquals("孔位怎么反了，怪不得装不进去", MediaCmd.title(output.toFile()));
         assertFalse(Files.exists(root.resolve(job.getJobId()).resolve(job.getRecordedAt())));
@@ -229,104 +274,46 @@ public class HighlightTaskHandlerTest {
         assertArrayEquals(new byte[]{2}, Files.readAllBytes(other));
     }
 
-    @Test public void resumesOldAcceptedReceiptWithoutRedownloading() throws Exception {
-        HighlightReceipt old = handler.prepare(job);
-        old.setStreamerName(null);
-        Path legacy = root.resolve(job.getJobId()).resolve(job.getRecordedAt());
-        Files.move(descriptor(), directory().resolve(".record-meta/input.json"));
-        Files.move(directory(), legacy);
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(old).getOutcome());
-        assertTrue(Files.isRegularFile(legacy.resolve("highlight.mp4")));
-        verify(downloader, times(1)).download(any(), any());
-    }
-
-    @Test public void retriesOldUnconfirmedIntakeInTheStreamerDirectory() throws Exception {
-        HighlightReceipt old = handler.prepare(job);
-        old.setStreamerName(null);
-        FileStoreUtil.saveAtomically(files.intake(job.getJobId()).toFile(), old);
-        Path legacy = root.resolve(job.getJobId()).resolve(job.getRecordedAt());
-        Files.move(descriptor(), directory().resolve(".record-meta/input.json"));
-        Files.move(directory(), legacy);
-        files.save(handler.prepare(job));
-        HighlightReceipt retry = JSON.parseObject(Files.readAllBytes(files.pending().get(0)), HighlightReceipt.class);
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(retry).getOutcome());
-        assertTrue(Files.isRegularFile(directory().resolve("highlight.mp4")));
-        assertFalse(Files.exists(legacy));
-        verify(downloader, times(1)).download(any(), any());
-    }
-
-    @Test public void conflictingRetryCannotAcknowledgeDifferentAssets() throws Exception {
-        doThrow(new IllegalStateException("Redis unavailable")).when(queue).confirmTakeover(any());
-        try { handler.prepare(job); fail("confirmation failure swallowed"); }
-        catch (IllegalStateException expected) { assertTrue(Files.isRegularFile(descriptor())); }
-        job.getCandidates().get(0).getVideo().setSha256(String.join("", Collections.nCopies(64, "f")));
-        try { handler.prepare(job); fail("different assets acknowledged"); }
+    @Test public void conflictingRetryRejectsDifferentAssets() throws Exception {
+        handler.prepare(job);
+        job.getVideos().get(0).setSha256(String.join("", Collections.nCopies(64, "f")));
+        try { handler.prepare(job); fail("different assets accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("identity conflicts")); }
-        verify(queue, times(1)).confirmTakeover(any());
         verify(downloader, times(1)).download(any(), any());
     }
 
-    @Test public void lostDirectoryAfterUncertainConfirmationCannotRestartIntake() throws Exception {
-        doThrow(new IllegalStateException("Confirmation response lost")).when(queue).confirmTakeover(any());
-        try {
-            handler.prepare(job);
-            fail("Missing confirmation accepted");
-        } catch (IllegalStateException expected) {
-            assertEquals("Confirmation response lost", expected.getMessage());
-        }
+    @Test public void missingEntireBatchReportsLossFromLocalIndexWithoutContactingRedis() throws Exception {
+        LocalHighlightTask task = handler.prepare(job);
         FileUtils.deleteDirectory(directory().getParent().toFile());
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
-        verify(downloader, times(1)).download(any(), any());
-        verify(queue, times(1)).confirmTakeover(any());
-        verifyZeroInteractions(reviewer, merger);
-    }
-
-    @Test public void missingEntireBatchReportsLossFromLocalReceiptWithoutContactingRedis() throws Exception {
-        HighlightReceipt task = handler.prepare(job);
-        FileUtils.deleteDirectory(directory().getParent().toFile());
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(task).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(task).getOutcome());
         assertFalse(Files.exists(directory()));
-        verify(queue, times(1)).confirmTakeover(any());
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer, merger);
     }
 
     @Test public void lostDescriptorBeforeEditingCannotRestartIntake() throws Exception {
-        assertNull(handler.prepare(job).getOutcome());
-        Path descriptor = descriptor();
-        Files.move(descriptor, descriptor.resolveSibling("input.pending.json"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
-        Files.delete(descriptor.resolveSibling("input.pending.json"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
-        verify(queue, times(1)).confirmTakeover(any());
+        LocalHighlightTask pending = handler.prepare(job);
+        Files.delete(descriptor());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(pending).getOutcome());
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer);
     }
 
-    @Test public void missingPendingMediaCannotBeAcknowledgedOrDownloadedAgain() throws Exception {
-        doThrow(new IllegalStateException("Redis unavailable")).when(queue).confirmTakeover(any());
-        try { handler.prepare(job); fail("confirmation failure swallowed"); }
-        catch (IllegalStateException expected) { assertTrue(Files.isRegularFile(descriptor())); }
-        Files.delete(directory().resolve(".highlight-work/inputs/c001.mp4"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
-        verify(queue, times(1)).confirmTakeover(any());
+    @Test public void missingPendingMediaCannotBeDownloadedAgain() throws Exception {
+        handler.prepare(job);
+        Files.delete(directory().resolve(".highlight-work/inputs/P01.mp4"));
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.prepare(job).getOutcome());
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer);
     }
 
-    @Test public void confirmsOnlyAfterDurableValidatedInputAndReentryDoesNotRepeatEditing() throws Exception {
-        doAnswer(call -> {
-            assertTrue(Files.isRegularFile(descriptor()));
-            assertTrue(CandidateDownloader.valid(job.getCandidates().get(0).getVideo(), directory().resolve(".highlight-work/inputs/c001.mp4")));
-            return null;
-        }).when(queue).confirmTakeover(any());
+    @Test public void durableInputAndReentryDoNotRepeatEditing() throws Exception {
         assertNull(handler.prepare(job).getOutcome());
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        InOrder order = inOrder(queue, reviewer);
-        order.verify(queue).confirmTakeover(any());
-        order.verify(reviewer).review(any(), any(), any(), any());
-        verify(queue, times(1)).confirmTakeover(any());
+        assertTrue(Files.isRegularFile(descriptor()));
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
+        assertFalse(new String(Files.readAllBytes(descriptor())).contains("temp-token"));
+        assertEquals(LocalHighlightTask.Outcome.DELIVERED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.DELIVERED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verify(downloader, times(1)).download(any(), any());
         verify(reviewer, times(1)).review(any(), any(), any(), any());
         ArgumentCaptor<String> title = ArgumentCaptor.forClass(String.class);
@@ -335,37 +322,25 @@ public class HighlightTaskHandlerTest {
         assertEquals(title.getValue(), MediaCmd.title(directory().resolve("highlight.mp4").toFile()));
     }
 
-    @Test public void failedConfirmationRetriesWithoutRedownloadAndNeverStartsEditingEarly() throws Exception {
-        doThrow(new IllegalStateException("Redis unavailable")).doNothing().when(queue).confirmTakeover(any());
-        try { handler.prepare(job); fail("confirmation failure swallowed"); }
-        catch (IllegalStateException expected) { }
-        assertTrue(Files.isRegularFile(descriptor()));
-        verifyZeroInteractions(reviewer);
+    @Test public void expiredAddressCannotInvalidateAcceptedInputsOrReplaceTheirHash() throws Exception {
         assertNull(handler.prepare(job).getOutcome());
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        handler.handle(LocalHighlightTask.pending(job));
+        job.getVideos().get(0).setDownloadUrl("https://upos-test.bilivideo.com/renewed?signature=private");
+        job.getVideos().get(0).setDownloadExpiresAt(1);
+        assertEquals(LocalHighlightTask.Outcome.DELIVERED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verify(downloader, times(1)).download(any(), any());
-        verify(queue, times(2)).confirmTakeover(any());
-    }
-
-    @Test public void renewedAddressCannotInvalidateAcceptedInputsOrReplaceTheirHash() throws Exception {
-        assertNull(handler.prepare(job).getOutcome());
-        handler.handle(HighlightReceipt.pending(job));
-        job.getCandidates().get(0).getVideo().setDownloadUrl("https://download.example.test/renewed?signature=private");
-        job.getCandidates().get(0).getVideo().setDownloadExpiresAt(1);
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        verify(downloader, times(1)).download(any(), any());
-        job.getCandidates().get(0).getVideo().setSha256(String.join("", Collections.nCopies(64, "f")));
+        job.getVideos().get(0).setSha256(String.join("", Collections.nCopies(64, "f")));
         try { handler.prepare(job); fail("replacement input accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("identity conflicts")); }
     }
 
     @Test public void expiredBrokenDescriptorCannotBlockTheFollowingTasks() throws Exception {
-        HighlightReceipt receipt = handler.prepare(job);
+        LocalHighlightTask task = handler.prepare(job);
         Path descriptor = descriptor();
         Files.write(descriptor, new byte[]{'{'});
         Files.write(directory().resolve("highlight.mp4"), new byte[]{1});
         Files.setLastModifiedTime(descriptor, FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(receipt).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(task).getOutcome());
         verifyZeroInteractions(reviewer, merger);
     }
 
@@ -375,16 +350,16 @@ public class HighlightTaskHandlerTest {
         Files.setLastModifiedTime(descriptor, FileTime.fromMillis(
                 System.currentTimeMillis() - TimeUnit.HOURS.toMillis(25)));
         Files.write(directory().resolve("fileStatus.json"), "{broken".getBytes(StandardCharsets.UTF_8));
-        assertEquals(HighlightReceipt.Outcome.EXPIRED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-        verifyZeroInteractions(downloader, queue, reviewer, merger);
+        assertEquals(LocalHighlightTask.Outcome.EXPIRED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
+        verifyZeroInteractions(downloader, reviewer, merger);
     }
 
-    @Test public void lostInputAfterTakeoverTerminatesWithoutDownloadOrRebuild() throws Exception {
+    @Test public void lostInputAfterDownloadTerminatesWithoutDownloadOrRebuild() throws Exception {
         doThrow(new IOException("review service failed")).when(reviewer).review(any(), any(), any(), any());
         assertNull(handler.prepare(job).getOutcome());
-        try { handler.handle(HighlightReceipt.pending(job)); fail("review failure swallowed"); } catch (IOException expected) { }
-        Files.delete(directory().resolve(".highlight-work/inputs/c001.mp4"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        try { handler.handle(LocalHighlightTask.pending(job)); fail("review failure swallowed"); } catch (IOException expected) { }
+        Files.delete(directory().resolve(".highlight-work/inputs/P01.mp4"));
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verify(downloader, times(1)).download(any(), any());
         verify(reviewer, times(1)).review(any(), any(), any(), any());
     }
@@ -392,7 +367,6 @@ public class HighlightTaskHandlerTest {
     @Test public void failedDownloadDoesNotDeleteOrFinishPlugin() throws Exception {
         doThrow(new IOException("download interrupted")).when(downloader).download(any(), any());
         try { handler.prepare(job); fail("download failure swallowed"); } catch (IOException expected) { }
-        verify(queue, never()).confirmTakeover(any());
         assertFalse(Files.exists(descriptor()));
     }
 
@@ -401,13 +375,13 @@ public class HighlightTaskHandlerTest {
                 new HighlightHeadlineWriter.Headline(null, HighlightHeadlineWriter.Origin.MODEL_UNAVAILABLE, "fixture", "signature"),
                 new HighlightHeadlineWriter.Headline("孔位怎么反了，怪不得装不进去", HighlightHeadlineWriter.Origin.GENERATED, "fixture", "signature"));
         assertNull(handler.prepare(job).getOutcome());
-        try { handler.handle(HighlightReceipt.pending(job)); fail("Rejected wording committed as a deliverable"); }
+        try { handler.handle(LocalHighlightTask.pending(job)); fail("Rejected wording committed as a deliverable"); }
         catch (StreamerRecordException expected) { assertTrue(expected.getMessage().contains("headline")); }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(FileStatusModel.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
-        assertTrue(CandidateDownloader.valid(job.getCandidates().get(0).getVideo(), directory().resolve(".highlight-work/inputs/c001.mp4")));
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
         verifyZeroInteractions(merger);
-        assertEquals(HighlightReceipt.Outcome.DELIVERED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.DELIVERED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verify(downloader, times(1)).download(any(), any()); verify(merger, times(1)).mergeVerticalHighlightWithCover(anyList(), any(), anyString(), any());
     }
 
@@ -416,7 +390,7 @@ public class HighlightTaskHandlerTest {
             Files.write(((File)call.getArgument(1)).toPath(), new byte[]{1}); return false;
         }).when(merger).mergeVerticalHighlightWithCover(anyList(), any(), anyString(), any());
         assertNull(handler.prepare(job).getOutcome());
-        try { handler.handle(HighlightReceipt.pending(job)); fail("encoding failure swallowed"); }
+        try { handler.handle(LocalHighlightTask.pending(job)); fail("encoding failure swallowed"); }
         catch (StreamerRecordException expected) { }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(FileStatusModel.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
@@ -424,9 +398,9 @@ public class HighlightTaskHandlerTest {
 
     @Test public void missingCompletedOutputCannotBeRebuilt() throws Exception {
         assertNull(handler.prepare(job).getOutcome());
-        handler.handle(HighlightReceipt.pending(job));
+        handler.handle(LocalHighlightTask.pending(job));
         Files.delete(directory().resolve("highlight.mp4"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verify(reviewer, times(1)).review(any(), any(), any(), any());
     }
 
@@ -448,12 +422,12 @@ public class HighlightTaskHandlerTest {
         try {
             uploaders.set(null, targets); semaphores.set(null, permits);
             assertNull(handler.prepare(job).getOutcome());
-            try { handler.handle(HighlightReceipt.pending(job)); fail("publication failure swallowed"); }
+            try { handler.handle(LocalHighlightTask.pending(job)); fail("publication failure swallowed"); }
             catch (StreamerRecordException expected) { }
             assertTrue(FileStatusModel.loadFromFile(directory().toString()).isFinishPost("WECHAT_VIDEO_WEB"));
             String title = MediaCmd.title(directory().resolve("highlight.mp4").toFile());
             assertFalse(Files.exists(directory().resolve(".highlight-work")));
-            assertEquals(HighlightReceipt.Outcome.PUBLISHED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+            assertEquals(LocalHighlightTask.Outcome.PUBLISHED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
             ArgumentCaptor<UploadRequest> firstRequest = ArgumentCaptor.forClass(UploadRequest.class);
             ArgumentCaptor<UploadRequest> secondRequests = ArgumentCaptor.forClass(UploadRequest.class);
             verify(first, times(1)).upload(firstRequest.capture()); verify(second, times(2)).upload(secondRequests.capture());
@@ -486,21 +460,17 @@ public class HighlightTaskHandlerTest {
     private HighlightJob job() throws Exception {
         HighlightJob value = new HighlightJob();
         value.setJobId(String.join("", Collections.nCopies(64, "a")));
-        value.setProducerId("test"); value.setStreamerName("neutral");
+        value.setStreamerName("neutral");
         value.setRecordedAt("2026-12-11-00-00-00"); value.setGame(HighlightGame.LOL);
         value.setReviewPolicy(HighlightReviewPolicy.forGame(HighlightGame.LOL));
         PublicationPlan publication = new PublicationPlan();
         value.setPublication(publication);
         HighlightJob.Asset asset = new HighlightJob.Asset();
-        asset.setKey("candidates/" + value.getJobId() + "/c001.mp4"); asset.setFilename("c001.mp4");
-        asset.setDownloadUrl("https://download.example.test/c001.mp4");
+        asset.setUposAuth("temp-token"); asset.setFilename("P01.mp4");
+        asset.setDownloadUrl("https://upos-test.bilivideo.com/P01.mp4");
         asset.setDownloadExpiresAt(System.currentTimeMillis() + 86400000);
         asset.setBytes(fixture.length()); asset.setSha256(FileStoreUtil.sha256(fixture));
-        HighlightJob.SourceSlice slice = new HighlightJob.SourceSlice(); slice.setSource("P01.mp4");
-        slice.setSourceBytes(fixture.length()); slice.setStart(0); slice.setEnd(12);
-        HighlightJob.Candidate candidate = new HighlightJob.Candidate(); candidate.setCandidateId("c001");
-        candidate.setReason("test"); candidate.setVideo(asset); candidate.setDuration(12);
-        candidate.setSources(Collections.singletonList(slice)); value.setCandidates(Collections.singletonList(candidate));
+        value.setVideos(Collections.singletonList(asset));
         return value;
     }
 
@@ -519,7 +489,7 @@ public class HighlightTaskHandlerTest {
             return true;
         }).when(merger).mergeVerticalHighlightWithCover(anyList(), any(), anyString(), any());
         handler.prepare(job);
-        try { handler.handle(HighlightReceipt.pending(job)); fail("Truncated deliverable accepted"); }
+        try { handler.handle(LocalHighlightTask.pending(job)); fail("Truncated deliverable accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("duration")); }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(FileStatusModel.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
@@ -536,7 +506,7 @@ public class HighlightTaskHandlerTest {
         when(headlineWriter.write(any(), anyList(), any())).thenReturn(
                 new HighlightHeadlineWriter.Headline(null, HighlightHeadlineWriter.Origin.DRAFT_REJECTED, "fixture", "signature"));
         handler.prepare(job);
-        assertEquals(HighlightReceipt.Outcome.HEADLINE_REJECTED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.HEADLINE_REJECTED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         verifyZeroInteractions(merger);
     }
@@ -563,14 +533,14 @@ public class HighlightTaskHandlerTest {
             uploaders.set(null, targets);
             semaphores.set(null, permits);
             handler.prepare(job);
-            try { handler.handle(HighlightReceipt.pending(job)); fail("Partial failure must remain pending"); }
+            try { handler.handle(LocalHighlightTask.pending(job)); fail("Partial failure must remain pending"); }
             catch (StreamerRecordException expected) { assertTrue(expected.getMessage().contains("incomplete")); }
             verify(second).upload(any());
             Files.setLastModifiedTime(descriptor(),
                     FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(49)));
-            assertEquals(HighlightReceipt.Outcome.PUBLISHED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
-            // 末个平台成功落盘后，若终态回执写入中断，重启仍应报告已发布。
-            assertEquals(HighlightReceipt.Outcome.PUBLISHED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+            assertEquals(LocalHighlightTask.Outcome.PUBLISHED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
+            // 末个平台成功落盘后，若本地完成记录写入中断，重启仍应报告已发布。
+            assertEquals(LocalHighlightTask.Outcome.PUBLISHED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
             verify(first, times(2)).upload(any());
             verify(second).upload(any());
             verify(downloader).download(any(), any());
@@ -583,9 +553,9 @@ public class HighlightTaskHandlerTest {
 
     @Test public void missingPublicationProgressCannotResetAlreadyDeliveredPlatforms() throws Exception {
         handler.prepare(job);
-        handler.handle(HighlightReceipt.pending(job));
+        handler.handle(LocalHighlightTask.pending(job));
         Files.delete(directory().resolve("fileStatus.json"));
-        assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         assertFalse(Files.exists(directory().resolve("fileStatus.json")));
     }
 
@@ -599,7 +569,7 @@ public class HighlightTaskHandlerTest {
         for (String invalid : Arrays.asList("{", "{\"finishedPlatforms\":null}")) {
             byte[] bytes = invalid.getBytes(StandardCharsets.UTF_8);
             Files.write(progress, bytes);
-            assertEquals(HighlightReceipt.Outcome.INPUT_LOST, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+            assertEquals(LocalHighlightTask.Outcome.INPUT_LOST, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
             assertArrayEquals(bytes, Files.readAllBytes(progress));
         }
         verifyZeroInteractions(reviewer, merger);
@@ -613,7 +583,7 @@ public class HighlightTaskHandlerTest {
         status.failPost("WECHAT_VIDEO_WEB", System.currentTimeMillis() - TimeUnit.HOURS.toMillis(31));
         status.failPost("WECHAT_VIDEO_WEB");
         status.writeSelfToFile(directory().toString());
-        assertEquals(HighlightReceipt.Outcome.EXPIRED, handler.handle(HighlightReceipt.pending(job)).getOutcome());
+        assertEquals(LocalHighlightTask.Outcome.EXPIRED, handler.handle(LocalHighlightTask.pending(job)).getOutcome());
         verifyZeroInteractions(reviewer, merger);
     }
 }

@@ -43,21 +43,16 @@ public class WorkProcessStageProcessorTest {
                 Arrays.asList("P02.mp4", "P10.mp4", "ordinary.mp4"));
     }
 
-    @Test public void legacyDanmakuOutputIsDeliveredAlongsideTheRecording() throws Exception {
-        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT), Collections.emptyList(),
-                Arrays.asList("P01.mp4", "highlight.mp4"), Arrays.asList("P01.mp4", "highlight.mp4"));
-    }
-
-    @Test public void gamePluginDisablesLegacyGenerationAndExcludesStaleHighlights() throws Exception {
-        assertDeliveredFiles(Arrays.asList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT, ProcessPluginEnum.LOL_HL_VOD_CUT),
+    @Test public void gamePluginExcludesStaleHighlights() throws Exception {
+        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.LOL_HL_VOD_CUT),
                 Collections.emptyList(), Arrays.asList("P01.mp4", "highlight.mp4"),
                 Collections.singletonList("P01.mp4"));
     }
 
     @Test public void completedPluginsRestoreDeliveryWithoutRunningAgain() throws Exception {
-        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT),
-                Collections.singletonList(ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType()),
-                Arrays.asList("P01.mp4", "highlight.mp4"), Arrays.asList("P01.mp4", "highlight.mp4"));
+        assertDeliveredFiles(Collections.singletonList(ProcessPluginEnum.LOL_HL_VOD_CUT),
+                Collections.singletonList(ProcessPluginEnum.LOL_HL_VOD_CUT.getType()),
+                Arrays.asList("P01.mp4", "highlight.mp4"), Collections.singletonList("P01.mp4"));
     }
 
     @Test public void failedTransferKeepsSourceAndDefersRecording() throws Exception {
@@ -91,8 +86,10 @@ public class WorkProcessStageProcessorTest {
             MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "color=c=blue:s=160x90:r=10:d=2", "-c:v", "libx264", new File(directory, name).toString());
         }
+        Files.write(directory.toPath().resolve("highlight.mp4"), new byte[]{1});
         assertTrue(new VideoMetaDetectPlugin().process(directory.toString()));
         FileStatusModel status = FileStatusModel.loadFromFile(directory.toString());
+        assertFalse(status.getMetaMap().containsKey("highlight.mp4"));
         FileStatusModel.VideoMetaInfo first = status.getMetaMap().get("P01 $HOME.mp4");
         assertEquals(160, first.getWidth());
         assertEquals(2, first.getDurationSecond());
@@ -270,8 +267,7 @@ public class WorkProcessStageProcessorTest {
             List<File> actual = context.getProcessedRecordFiles().getOrDefault(directory.toString(), Collections.emptyList());
             assertEquals(expected, actual.stream().map(File::getName).collect(Collectors.toList()));
             for (VideoProcessPlugin plugin : plugins) {
-                boolean disabledLegacy = selected.size() > 1 && ProcessPluginEnum.DAN_MU_HL_VOD_CUT.getType().equals(plugin.getPluginName());
-                verify(plugin, times(disabledLegacy || finished.contains(plugin.getPluginName()) ? 0 : 1)).process(directory.toString());
+                verify(plugin, times(finished.contains(plugin.getPluginName()) ? 0 : 1)).process(directory.toString());
             }
         } finally { StreamerInfoHolder.clear(); setField(ConfigFetcher.class, "name2StreamerMap", previous); }
     }
