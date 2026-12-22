@@ -19,4 +19,4 @@ RUN chmod +x ${APP_HOME}/release_disk_space.sh \
     && chmod 644 ${APP_HOME}/logs/release_disk_space.log
 
 # 运行 jar 包
-ENTRYPOINT ["sh", "-c", "cron && exec java -Dfile.encoding=utf-8 -Duser.timezone=GMT+08 -Dspring.profiles.active=prod -Dstreammove.config=${APP_HOME}/config/config.properties -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=${APP_HOME}/dump/ -Xms2g -Xmx2g -jar ${APP_HOME}/sh-start-1.0-SNAPSHOT.jar"]
+ENTRYPOINT ["sh", "-c", "cron && exec java -Dfile.encoding=utf-8 -Duser.timezone=GMT+08 -Dspring.profiles.active=prod -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=${APP_HOME}/dump/ -Xms2g -Xmx2g -jar ${APP_HOME}/sh-start-1.0-SNAPSHOT.jar"]

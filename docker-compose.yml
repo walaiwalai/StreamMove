@@ -17,6 +17,8 @@ services:
   stream-move:
     image: stream-move:latest
     container_name: stream-move
+    env_file:
+      - "${STREAMMOVE_ENV_FILE:-/home/admin/stream/driver.env}"
     privileged: true
     tty: true
     volumes:

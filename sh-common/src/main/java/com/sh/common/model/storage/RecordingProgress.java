@@ -23,7 +23,6 @@ import java.util.Map;
 @AllArgsConstructor
 @NoArgsConstructor
 @Builder
-@Slf4j
 public class RecordingProgress {
     /**
      * 直播流标题

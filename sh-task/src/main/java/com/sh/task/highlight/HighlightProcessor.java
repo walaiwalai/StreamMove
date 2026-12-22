@@ -35,6 +35,7 @@ public class HighlightProcessor {
     @Resource private HighlightReviewCheckpoint reviewFiles;
     @Resource private HighlightAdvertisementMaskDetector maskDetector;
     @Resource private HighlightVideoRenderer renderer;
+    @Resource private HighlightCoverSelector coverSelector;
 
     /** 按游戏复核候选，合格素材沿原合成器生成一个原子提交的成片。 */
     public Outcome process(RecordingJob job, Path directory) throws Exception {
@@ -80,7 +81,8 @@ public class HighlightProcessor {
         HighlightMaskPlan masks = maskDetector.detect(selected, work,
                 new HashSet<>(Arrays.asList(content.getCreator(), job.getGamePlayerName())));
         File rendered = new File(work, "highlight.rendered.mp4");
-        boolean success = renderer.mergeWithCover(selected, rendered, title, masks, job.getGame());
+        HighlightCover cover = coverSelector.select(ranked.get(0), content, title, masks, work);
+        boolean success = renderer.mergeWithCover(selected, rendered, cover, masks, job.getGame());
         if (!success || !rendered.isFile() || rendered.length() <= 0) {
             throw new StreamMoveException(ErrorCode.PROCESS_PLUGIN_FAILED, "Cannot render highlight deliverable");
         }

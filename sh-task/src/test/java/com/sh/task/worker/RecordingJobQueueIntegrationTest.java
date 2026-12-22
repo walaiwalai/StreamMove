@@ -6,6 +6,9 @@ import com.sh.common.delivery.RecordingJobQueue;
 import com.sh.common.delivery.PublicationPlan;
 import com.alibaba.fastjson.JSON;
 import com.sh.common.delivery.HighlightGame;
+import com.sh.common.utils.FileStoreUtil;
+import okhttp3.Request;
+import java.net.ProtocolException;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import com.sh.task.LocalRedisTest;
 import org.junit.*;
@@ -50,7 +53,7 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
     private StringRedisTemplate redis;
     private RecordingJobQueue queue;
     private final RecordingTaskStorage files = new RecordingTaskStorage();
-    private final RecordingDownloader downloader = mock(RecordingDownloader.class);
+    private RecordingDownloader downloader = mock(RecordingDownloader.class);
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Before public void connect() throws Exception {
@@ -191,6 +194,48 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         assertEquals(1, files.pending().size());
         assertArrayEquals(new byte[]{1}, Files.readAllBytes(marker));
         verifyZeroInteractions(downloader);
+    }
+
+    @Test public void twoBrokenTransfersKeepTheJobAndResumeOnlyTheUnfinishedPartOnNextPoll() throws Exception {
+        RecordingJob job = job();
+        RecordingJob.Asset first = job.getVideos().get(0);
+        RecordingJob.Asset second = job().getVideos().get(0);
+        second.setFilename("P02.mp4");
+        second.setDownloadUrl("https://upos-test.bilivideo.com/P02.mp4");
+        byte[] video = {1, 2, 3, 4};
+        String digest = FileStoreUtil.sha256(Files.write(temp.newFile().toPath(), video).toFile());
+        job.setVideos(Arrays.asList(first, second));
+        for (RecordingJob.Asset asset : job.getVideos()) {
+            asset.setBytes(video.length);
+            asset.setSha256(digest);
+        }
+        downloader = new RecordingDownloader();
+        HttpFileDownloader http = mock(HttpFileDownloader.class);
+        set(downloader, "http", http);
+        List<String> downloads = new ArrayList<>();
+        when(http.download(any(), any(), anyLong())).thenAnswer(call -> {
+            Request request = call.getArgument(0);
+            Path pending = call.getArgument(1);
+            long offset = Files.exists(pending) ? Files.size(pending) : 0;
+            downloads.add(request.url().encodedPath() + "@" + offset);
+            if (downloads.size() == 2 || downloads.size() == 3) {
+                Files.write(pending, Arrays.copyOf(video, (int) offset + 1));
+                throw new ProtocolException("unexpected end of stream");
+            }
+            Files.write(pending, video);
+            return true;
+        });
+        assertTrue(queue.submit(job));
+        receive();
+        assertTrue(queue.pending(job.getJobId()));
+        assertFalse(files.received(job.getJobId()));
+        assertTrue(files.pending().isEmpty());
+        receive();
+        assertEquals(Arrays.asList("/P01.mp4@0", "/P02.mp4@0", "/P02.mp4@1", "/P02.mp4@2"), downloads);
+        assertFalse(queue.pending(job.getJobId()));
+        assertEquals(1, files.pending().size());
+        Path inputs = files.directory(RecordingTaskState.pending(job)).resolve(".highlight-work/inputs");
+        assertArrayEquals(video, Files.readAllBytes(inputs.resolve("P02.mp4")));
     }
 
     @Test public void missingVideoLeavesNoRedisRequestOrReplyAndReplayDoesNotDownloadAgain() throws Exception {

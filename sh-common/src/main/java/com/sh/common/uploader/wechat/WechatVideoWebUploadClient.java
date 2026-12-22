@@ -226,12 +226,13 @@ public final class WechatVideoWebUploadClient implements AutoCloseable {
         return body;
     }
 
+    /** 播放页正文用完整成片标题，只有独立的 mpTitle 去空格并限制长度。 */
     static PostText buildPostText(PublicationMetadata metadata) {
-        String rawTitle = metadata == null ? "" : StringUtils.defaultString(metadata.getTitle());
+        String rawTitle = metadata == null ? "" : StringUtils.defaultString(metadata.getTitle()).replace("\u200B", "").trim();
         String title = truncateWeighted(removeTitleWhitespace(rawTitle), 60);
-        String desc = metadata == null ? "" : StringUtils.trimToEmpty(metadata.getDesc());
+        String caption = title.isEmpty() && metadata != null ? StringUtils.trimToEmpty(metadata.getDesc()) : rawTitle;
         rejectCdataTerminator(title);
-        rejectCdataTerminator(desc);
+        rejectCdataTerminator(caption);
 
         List<String> topics = new ArrayList<>();
         if (metadata != null && metadata.getTags() != null) {
@@ -245,13 +246,10 @@ public final class WechatVideoWebUploadClient implements AutoCloseable {
             }
         }
 
-        StringBuilder description = new StringBuilder(desc);
+        StringBuilder description = new StringBuilder(caption);
         List<String> finderValues = new ArrayList<>();
-        if (StringUtils.isNotBlank(title)) {
-            finderValues.add(cdata(title + "\n"));
-        }
-        if (StringUtils.isNotBlank(desc)) {
-            finderValues.add(cdata(desc));
+        if (StringUtils.isNotBlank(caption)) {
+            finderValues.add(cdata(caption));
         }
         for (String tag : topics) {
             if (description.length() > 0) {
@@ -355,8 +353,7 @@ public final class WechatVideoWebUploadClient implements AutoCloseable {
         StringBuilder result = new StringBuilder();
         for (int offset = 0; offset < value.length(); ) {
             int codePoint = value.codePointAt(offset);
-            if (codePoint != 0x200B && !Character.isWhitespace(codePoint)
-                    && !Character.isSpaceChar(codePoint)) {
+            if (!Character.isWhitespace(codePoint) && !Character.isSpaceChar(codePoint)) {
                 result.appendCodePoint(codePoint);
             }
             offset += Character.charCount(codePoint);

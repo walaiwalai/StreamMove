@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration debug="false">
-    <springProperty scope="context" name="LOG_HOME" source="logging.file.path" />
-    <!--定义日志文件的存储地址 勿在 LogBack 的配置中使用相对路径-->
-    <property name="LOG_HOME" value="${LOG_HOME}" />
+    <!-- 部署可指定日志目录，容器沿用挂载路径，本地启动不在工作目录写日志。 -->
+    <springProperty scope="context" name="APP_HOME" source="APP_HOME" defaultValue="${user.home}/.streammove" />
+    <springProperty scope="context" name="LOG_HOME" source="logging.file.path" defaultValue="${APP_HOME}/logs" />
 
     <!--控制台日志， 控制台输出 -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">

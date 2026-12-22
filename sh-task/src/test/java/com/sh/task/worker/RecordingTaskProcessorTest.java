@@ -6,6 +6,7 @@ import com.sh.common.delivery.RecordingJob;
 import com.sh.common.delivery.PublicationPlan;
 import com.sh.task.model.HighlightMaskPlan;
 import com.sh.task.highlight.HighlightProcessor;
+import com.sh.task.highlight.HighlightCoverSelector;
 import com.sh.task.highlight.CandidateMediaCutter;
 import com.sh.task.highlight.CandidateRecallPlanner;
 import com.sh.task.highlight.HighlightAdvertisementMaskDetector;
@@ -54,6 +55,7 @@ public class RecordingTaskProcessorTest {
     private HighlightReviewer reviewer;
     private HighlightHeadlineWriter headlineWriter;
     private HighlightVideoRenderer merger;
+    private final HighlightCoverSelector coverSelector = mock(HighlightCoverSelector.class);
     private File fixture;
     private Path root;
     private final RecordingTaskStorage files = new RecordingTaskStorage();
@@ -71,6 +73,7 @@ public class RecordingTaskProcessorTest {
         downloader = mock(RecordingDownloader.class);
         reviewer = mock(HighlightReviewer.class);
         headlineWriter = mock(HighlightHeadlineWriter.class); set(highlights, "headlineWriter", headlineWriter);
+        set(highlights, "coverSelector", coverSelector);
         merger = mock(HighlightVideoRenderer.class);
         set(processor, "downloader", downloader); set(highlights, "reviewer", reviewer); set(highlights, "renderer", merger);
         set(files, "root", root);
@@ -98,7 +101,7 @@ public class RecordingTaskProcessorTest {
         when(reviewer.select(anyList(), any(), any(), any())).thenAnswer(call -> call.getArgument(0));
         when(headlineWriter.write(any(), anyList(), any())).thenAnswer(call -> new HighlightHeadlineWriter.Headline(
                 "孔位怎么反了，怪不得装不进去", HighlightHeadlineWriter.Origin.GENERATED, "fixture", "signature"));
-        when(merger.mergeWithCover(anyList(), any(), anyString(), any(), eq(HighlightGame.LOL))).thenAnswer(call -> {
+        when(merger.mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL))).thenAnswer(call -> {
             File target = call.getArgument(1);
             MediaCmd.command("ffmpeg", "-v", "error", "-nostdin", "-y", "-stream_loop", "1", "-i",
                     fixture.toString(), "-t", "13", "-c", "copy", target.toString());
@@ -340,7 +343,8 @@ public class RecordingTaskProcessorTest {
         verify(reviewer, times(1)).review(any(), any(), any(), argThat(context -> "neutral".equals(context.getCreator())));
         assertTrue(RecordingProgress.loadFromFile(directory().toString()).isFinishedPlugin("LOL_HL_VOD_CUT_V2"));
         ArgumentCaptor<String> title = ArgumentCaptor.forClass(String.class);
-        verify(merger, times(1)).mergeWithCover(anyList(), any(), title.capture(), any(), eq(HighlightGame.LOL));
+        verify(coverSelector).select(any(), any(), title.capture(), any(), any());
+        verify(merger, times(1)).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
         assertEquals("孔位怎么反了，怪不得装不进去", title.getValue());
         assertEquals(title.getValue(), HighlightVideoRenderer.title(directory().resolve("highlight.mp4").toFile()));
     }
@@ -407,13 +411,13 @@ public class RecordingTaskProcessorTest {
         assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
         verifyZeroInteractions(merger);
         assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(RecordingTaskState.pending(job)).getOutcome());
-        verify(downloader, times(1)).download(any(), any()); verify(merger, times(1)).mergeWithCover(anyList(), any(), anyString(), any(), eq(HighlightGame.LOL));
+        verify(downloader, times(1)).download(any(), any()); verify(merger, times(1)).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
     }
 
     @Test public void failedEncodingDoesNotCommitPartialOutput() throws Exception {
         doAnswer(call -> {
             Files.write(((File)call.getArgument(1)).toPath(), new byte[]{1}); return false;
-        }).when(merger).mergeWithCover(anyList(), any(), anyString(), any(), eq(HighlightGame.LOL));
+        }).when(merger).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
         assertNull(processor.prepare(job).getOutcome());
         try { processor.process(RecordingTaskState.pending(job)); fail("encoding failure swallowed"); }
         catch (StreamMoveException expected) { }
@@ -503,7 +507,7 @@ public class RecordingTaskProcessorTest {
             MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", fixture.toString(),
                     "-t", "1", "-c", "copy", video.toString());
             return true;
-        }).when(merger).mergeWithCover(anyList(), any(), anyString(), any(), eq(HighlightGame.LOL));
+        }).when(merger).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
         processor.prepare(job);
         try { processor.process(RecordingTaskState.pending(job)); fail("Truncated deliverable accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("duration")); }

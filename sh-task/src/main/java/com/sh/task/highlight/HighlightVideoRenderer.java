@@ -101,7 +101,7 @@ public class HighlightVideoRenderer {
     }
 
     /** 英雄联盟使用竖版，其余游戏保留横版，蒙层始终在版式变换之前作用于源画面。 */
-    public boolean mergeWithCover(List<VideoInterval> intervals, File targetVideo, String title,
+    public boolean mergeWithCover(List<VideoInterval> intervals, File targetVideo, HighlightCover cover,
                                   HighlightMaskPlan maskPlan, HighlightGame game) {
         boolean verticalLayout = game == HighlightGame.LOL;
         if (!validateHighlightIntervals(intervals, targetVideo)) {
@@ -126,7 +126,9 @@ public class HighlightVideoRenderer {
             int contentHeight = height * outputWidth / cropWidth;
             titleHeight = (outputHeight - contentHeight) / 2;
         }
-        writeCover(title, outputWidth, outputHeight, titleHeight, thumbnailFile);
+        BufferedImage image = cover.hasFrame() ? cover.render(outputWidth, outputHeight)
+                : titleOverlay(cover.getTitle(), outputWidth, outputHeight, titleHeight);
+        writeCover(image, thumbnailFile);
 
         String verticalVideoFilter = verticalLayout ? buildVerticalVideoFilter(width, height) : null;
         List<String> command = buildHighlightInputCommand(intervals, thumbnailFile);
@@ -138,7 +140,7 @@ public class HighlightVideoRenderer {
     }
 
     /** 竖版只在顶部留白绘制标题，横版沿用全幅标题和按空白换行。 */
-    private static void writeCover(String title, int width, int height, int titleHeight, File target) {
+    private static BufferedImage titleOverlay(String title, int width, int height, int titleHeight) {
         if (titleHeight <= 0 || titleHeight > height) { throw new IllegalArgumentException("Invalid title area"); }
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         boolean header = titleHeight < height;
@@ -147,6 +149,11 @@ public class HighlightVideoRenderer {
         int fontSize = Math.max(PictureFileUtil.MIN_TITLE_FONT_SIZE, header ? titleHeight / 3 : height / 13);
         PictureFileUtil.drawTextWithVeil(image.getSubimage(0, 0, width, titleHeight), lines, fontSize,
                 PictureFileUtil.TitleStyle.SHADOW);
+        return image;
+    }
+
+    /** 将完整封面或原透明标题图层作为同一个片头输入。 */
+    private static void writeCover(BufferedImage image, File target) {
         try {
             if (!ImageIO.write(image, "png", target)) {
                 throw new StreamMoveException(ErrorCode.INVALID_PARAM, "PNG image encoder is unavailable");

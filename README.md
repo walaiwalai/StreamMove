@@ -43,29 +43,45 @@
 mkdir -p /home/admin/stream/{download,config,logs,dump,account,thumbnail}
 ```
 
-### 2. 创建项目参数 & 初始化配置文件
+### 2. 配置运行环境
 
 ```shell
 git clone https://github.com/walaiwalai/StreamMove.git
 cd StreamMove
+umask 077
+```
 
-# 复制一些基本配置文件
-cp init/config.properties /home/admin/stream/config/config.properties
+只在对应机器上执行下列一组命令，再填写实际值。两端使用同一 Redis 库。环境文件保存在仓库外，权限为 `600`，不要提交凭据。
+
+**Driver**
+
+```shell
+cp init/driver.env.example /home/admin/stream/driver.env
 cp init/init.json /home/admin/stream/config/init.json
 ```
 
-每台机器各自维护一份 `/home/admin/stream/config/config.properties`。按 [配置示例](init/config.properties) 填写公共部分和本机角色需要的参数。两端连接同一 Redis 库。
+**Task**
 
-| 角色 | 配置项 | 专用参数 |
-| --- | --- | --- |
-| Driver | `streammove.mode=driver`，省略时默认启用 | MySQL、`system.env.flag`、直播 API、录制账号和 `init.json` |
-| Task | `streammove.mode=task` | stream-detect、语音识别和模型服务。无需 MySQL 或 `init.json` |
+```shell
+cp init/task.env.example /home/admin/stream/task.env
+export STREAMMOVE_ENV_FILE=/home/admin/stream/task.env
+```
+
+Compose 的 `env_file` 默认指向 `/home/admin/stream/driver.env`。Task 或自定义路径部署要在调用 Compose 或部署脚本的环境里设置 `STREAMMOVE_ENV_FILE`，每次操作使用同一路径。文件内的 `STREAMMOVE_MODE` 决定角色，省略时默认为 Driver。Task 无需 MySQL 和 `init.json`。
+
+| 配置声明 | 部署示例 | 用途 |
+|---|---|---|
+| [application.properties](sh-start/src/main/resources/application.properties) | 两份示例的公共部分 | Redis、OpenList、企业微信通知和 OSS |
+| [application-driver.properties](sh-start/src/main/resources/application-driver.properties) | [driver.env.example](init/driver.env.example) | MySQL、业务环境、直播 API 和录制账号 |
+| [application-task.properties](sh-start/src/main/resources/application-task.properties) | [task.env.example](init/task.env.example) | OCR、语音识别、多模态模型、封面人像和下载节点 |
+
+Spring 启动时解析 `${变量名:默认值}`。要使用默认值请省略该变量，显式空值会覆盖默认值。直接运行 JAR 时由启动进程提供环境变量。含 `$`、空格或 `#` 的值建议使用 Compose 的单引号语法。避免将展开后的 Compose 配置输出到日志。
+
+升级时先对照上表将旧 `config.properties` 的值迁移到角色环境文件，移除 JVM 参数 `-Dstreammove.config`，将旧文件留在挂载目录外供回退。环境文件改动后须用部署入口重建应用容器，单纯重启不会更新环境变量。修改包内配置需重建镜像。
 
 Driver 交付整场录像和 B 站投稿共用同一账号。优先使用主播的 `certainBiliCookies`，未设置时使用当前环境的 `biliCookies`。同一分 P 上传一次，只有配置了 `BILI_WEB` 才提交稿件。Task 仅接收下载地址和临时授权。
 
-两端各自配置 OpenList 和可选的群机器人。Driver 交付弹幕、Task 使用阿里云语音识别时还需配置 OSS。使用 Whisper 时设置 `asr.provider=whisper` 与 `asr.whisper.url`。
-
-容器启动时从挂载文件读取部署值，覆盖 `sh-start` 中的公共和角色默认配置。修改挂载文件后重启应用即可生效。修改包内配置或代码需重新构建镜像。
+Driver 交付弹幕及 Task 使用云端 ASR 时需要 OSS。使用 Whisper 时设置 `ASR_PROVIDER=whisper` 和 `ASR_WHISPER_URL`，可省略阿里云参数。使用阿里云时设置 `ASR_PROVIDER=aliyun`、`ASR_ALIYUN_API_KEY` 和 OSS 参数。精彩审核和选图需要 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL_NAME`。人像分割地址 `PERSON_MASK_URL` 可选。
 
 英雄联盟、无畏契约和广告蒙层识别统一使用 FFmpeg 内存 JPEG，不为 OCR
 生成中间截图文件。英雄联盟保留 8 分钟粗锚点和 4 秒最小粒度的递归区间细化，
@@ -78,7 +94,7 @@ Driver 交付整场录像和 B 站投稿共用同一账号。优先使用主播�
 返回的文字框按纵向位置分组为多行，不再逐行截图或落盘。固定容量队列用于
 FFmpeg 与两个 OCR 消费线程之间的背压，避免长录像占用无限内存。
 
-填写init.json配置：
+仅 Driver 需要填写 `init.json`。
 
 ```json
 {

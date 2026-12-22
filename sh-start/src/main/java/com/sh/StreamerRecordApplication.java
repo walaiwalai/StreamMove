@@ -27,7 +27,15 @@ public class StreamerRecordApplication {
     static class TaskComponents {
     }
 
+    /** 显式注册启动监听器，正式入口和装配测试共用同一套启动顺序。 */
+    static SpringApplication application() {
+        SpringApplication application = new SpringApplication(StreamerRecordApplication.class);
+        application.addListeners(new DeploymentProfiles());
+        return application;
+    }
+
+    /** 启动当前部署角色。 */
     public static void main(String[] args) {
-        SpringApplication.run(StreamerRecordApplication.class, args);
+        application().run(args);
     }
 }

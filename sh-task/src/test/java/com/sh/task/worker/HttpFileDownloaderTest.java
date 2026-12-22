@@ -33,8 +33,8 @@ public class HttpFileDownloaderTest {
         for (MockResponse invalid : new MockResponse[]{new MockResponse(), new MockResponse().setResponseCode(206),
                 new MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-1/2")}) {
             server.enqueue(invalid.setBody("xy"));
-            try { http.download(request, partial.toPath(), offset + 2); fail("Invalid range accepted"); }
-            catch (IOException expected) { assertEquals(offset, partial.length()); }
+            assertFalse(http.download(request, partial.toPath(), offset + 2));
+            assertEquals(offset, partial.length());
             assertEquals("bytes=" + offset + "-", server.takeRequest().getHeader("Range"));
         }
         server.enqueue(new MockResponse().setResponseCode(206).setHeader("Content-Range", range).setBody("xy"));

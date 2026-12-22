@@ -5,6 +5,7 @@ import java.util.regex.MatchResult;
 import com.sh.common.exception.ErrorCode;
 import com.sh.common.exception.StreamMoveException;
 import com.sh.task.model.InMemoryVideoFrame;
+import com.sh.task.model.VideoInterval;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.output.NullOutputStream;
 import org.apache.commons.lang3.StringUtils;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -72,6 +74,29 @@ public class FfmpegFrameExtractor {
                 || to - from > MAX_EVIDENCE_WINDOW_SECONDS) {
             throw new IllegalArgumentException("Invalid local evidence interval");
         }
+        return extractEvidence(video, from, to, "isnan(prev_selected_t)+gte(t-prev_selected_t," + interval + ")", directory);
+    }
+
+    /** 同一次解码取各目标时刻之后的第一帧，保留原始 PTS，不重复生成区间外的帧。 */
+    List<EvidenceFrame> coverFrames(VideoInterval interval, double anchor, File directory) {
+        double from = Math.max(interval.getSecondFromVideoStart(), anchor + COVER_OFFSETS[0]);
+        double to = Math.min(interval.getSecondToVideoEnd(), anchor + COVER_OFFSETS[COVER_OFFSETS.length - 1] + MIN_EVIDENCE_INTERVAL_SECONDS);
+        // 先定位到整秒，避免小数 seek 按视频时基取整后把结束点的帧算到区间内。
+        double seek = Math.floor(from);
+        List<String> conditions = new ArrayList<>();
+        for (double offset : COVER_OFFSETS) {
+            double time = anchor + offset;
+            if (time >= from && time < to) {
+                conditions.add(String.format(Locale.ROOT, "eq(selected_n,%d)*gte(t,%.6f)", conditions.size(), time - seek));
+            }
+        }
+        if (conditions.isEmpty()) { return Collections.emptyList(); }
+        String selection = String.format(Locale.ROOT, "lt(t,%.6f)*(%s)", to - seek, String.join("+", conditions));
+        return extractEvidence(interval.getFromVideo(), seek, to, selection, directory);
+    }
+
+    /** 精审与封面共用取帧许可、文件清理和图片时间校验。 */
+    private List<EvidenceFrame> extractEvidence(File video, double from, double to, String selection, File directory) {
         acquirePermit();
         File log = new File(directory, "frames.log");
         try {
@@ -86,7 +111,7 @@ public class FfmpegFrameExtractor {
             try (OutputStream errors = Files.newOutputStream(log.toPath())) {
                 MediaCmd command =
                         new MediaCmd(
-                                evidenceArguments(video, from, to, interval, directory),
+                                evidenceArguments(video, from, to, selection, directory),
                                 NullOutputStream.NULL_OUTPUT_STREAM,
                                 errors);
                 command.execute(EVIDENCE_TIMEOUT_SECONDS);
@@ -104,7 +129,7 @@ public class FfmpegFrameExtractor {
 
     /** 证据取帧使用 select 保留真实 PTS，不能用固定 fps 桶伪造时间戳。 */
     private static List<String> evidenceArguments(
-            File video, double from, double to, double interval, File directory) {
+            File video, double from, double to, String selection, File directory) {
         String length = String.format(Locale.ROOT, "%.6f", to - from);
         return Arrays.asList(
                 "ffmpeg",
@@ -122,9 +147,7 @@ public class FfmpegFrameExtractor {
                 "-vf",
                 "trim=duration="
                         + length
-                        + ",select='isnan(prev_selected_t)+gte(t-prev_selected_t,"
-                        + interval
-                        + ")',scale='min(1920,iw)':-2,showinfo",
+                        + ",select='" + selection + "',scale='min(1920,iw)':-2,showinfo",
                 "-fps_mode",
                 "vfr",
                 "-q:v",
@@ -154,6 +177,7 @@ public class FfmpegFrameExtractor {
         return result;
     }
 
+    private static final double[] COVER_OFFSETS = {-1.5, -1, -.5, -.2, .2, .6};
     private static final Pattern FRAME_PTS = Pattern.compile("\\bn:\\s*([0-9]+).*?pts_time:([-0-9.eE+]+)");
     private static final double MIN_EVIDENCE_INTERVAL_SECONDS = .2;
     private static final int MAX_EVIDENCE_WINDOW_SECONDS = 200;

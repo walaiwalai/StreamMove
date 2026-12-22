@@ -15,7 +15,7 @@ import static org.junit.Assert.assertFalse;
 public class WechatVideoWebUploadClientTest {
 
     @Test
-    public void buildsCapturedTitleDescriptionTopicsAndFinderXml() {
+    public void showsFullTitleOnceBeforeTopicsInCaptionAndFinderXml() {
         PublicationMetadata metadata = new PublicationMetadata();
         metadata.setTitle(" 直播 精彩\u200b ");
         metadata.setDesc("高光片段");
@@ -25,16 +25,15 @@ public class WechatVideoWebUploadClientTest {
                 WechatVideoWebUploadClient.buildPostText(metadata);
 
         assertEquals("直播精彩", text.getTitle());
-        assertEquals("高光片段 #游戏 #精彩剪辑", text.getDescription());
+        assertEquals("直播 精彩 #游戏 #精彩剪辑", text.getDescription());
         assertEquals(Arrays.asList("游戏", "精彩剪辑"), text.getTopics());
-        assertEquals("<finder><version>1</version><valuecount>6</valuecount>"
+        assertEquals("<finder><version>1</version><valuecount>5</valuecount>"
                         + "<style><at></at></style>"
-                        + "<value0><![CDATA[直播精彩\n]]></value0>"
-                        + "<value1><![CDATA[高光片段]]></value1>"
-                        + "<value2><![CDATA[ ]]></value2>"
-                        + "<value3><topic><![CDATA[#游戏#]]></topic></value3>"
-                        + "<value4><![CDATA[ ]]></value4>"
-                        + "<value5><topic><![CDATA[#精彩剪辑#]]></topic></value5>"
+                        + "<value0><![CDATA[直播 精彩]]></value0>"
+                        + "<value1><![CDATA[ ]]></value1>"
+                        + "<value2><topic><![CDATA[#游戏#]]></topic></value2>"
+                        + "<value3><![CDATA[ ]]></value3>"
+                        + "<value4><topic><![CDATA[#精彩剪辑#]]></topic></value4>"
                         + "</finder>",
                 text.getFinderTopicInfo());
     }
@@ -48,6 +47,16 @@ public class WechatVideoWebUploadClientTest {
                 WechatVideoWebUploadClient.buildPostText(metadata);
 
         assertEquals(30, text.getTitle().length());
+        assertEquals(metadata.getTitle(), text.getDescription());
+    }
+
+    @Test
+    public void keepsDescriptionForVideosWithoutATitle() {
+        PublicationMetadata metadata = new PublicationMetadata();
+        metadata.setTitle(" \u200b ");
+        metadata.setDesc(" 旧版简介 ");
+        metadata.setTags(Collections.singletonList("话题"));
+        assertEquals("旧版简介 #话题", WechatVideoWebUploadClient.buildPostText(metadata).getDescription());
     }
 
     @Test
@@ -75,12 +84,16 @@ public class WechatVideoWebUploadClientTest {
                 new WechatVideoWebUploadClient.ClipTicket("clip", "draft");
         WechatVideoWebUploadClient.TraceInfo trace =
                 new WechatVideoWebUploadClient.TraceInfo("trace", 10, 20);
-        WechatVideoWebUploadClient.PostText text =
-                new WechatVideoWebUploadClient.PostText("标题", "描述 #话题",
-                        Collections.singletonList("话题"), "<finder></finder>");
+        PublicationMetadata metadata = new PublicationMetadata();
+        metadata.setTitle("最后一秒反杀");
+        metadata.setDesc("直播录播，P1是精彩镜头");
+        metadata.setTags(Collections.singletonList("话题"));
+        WechatVideoWebUploadClient.PostText text = WechatVideoWebUploadClient.buildPostText(metadata);
 
         JSONObject body = WechatVideoWebUploadClient.buildPublishBody(new File("highlight.mp4"),
                 info, video, cover, clip, trace, text, new JSONObject(true), context);
+        assertEquals("最后一秒反杀 #话题", body.getJSONObject("objectDesc").getString("description"));
+        assertEquals("最后一秒反杀", body.getJSONObject("objectDesc").getString("mpTitle"));
         JSONObject media = body.getJSONObject("objectDesc").getJSONArray("media")
                 .getJSONObject(0);
 

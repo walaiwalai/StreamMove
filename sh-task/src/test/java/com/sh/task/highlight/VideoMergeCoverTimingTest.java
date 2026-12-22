@@ -11,7 +11,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Method;
@@ -31,9 +30,7 @@ public class VideoMergeCoverTimingTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Test public void highlightHeaderLeavesTheEntireGameAreaTransparent() throws Exception {
-        File file = temp.newFile("header.png");
-        writeCover("英雄联盟｜fixture：连续操作", 1080, 1920, 352, file);
-        BufferedImage image = ImageIO.read(file);
+        BufferedImage image = titleOverlay("英雄联盟｜fixture：连续操作", 1080, 1920, 352);
         int textPixels = 0;
         for (int y = 0; y < image.getHeight(); y++) {
             for (int x = 0; x < image.getWidth(); x++) {
@@ -46,10 +43,8 @@ public class VideoMergeCoverTimingTest {
     }
 
     @Test public void longVideoCoverUsesThreeReadableWhiteLines() throws Exception {
-        File imageFile = temp.newFile("title.png");
-        writeCover("TES-369-local 2026-12-04-18-06-10 直播精彩片段",
-                1080, 1920, 1920, imageFile);
-        BufferedImage image = ImageIO.read(imageFile);
+        BufferedImage image = titleOverlay("TES-369-local 2026-12-04-18-06-10 直播精彩片段",
+                1080, 1920, 1920);
         boolean[] whiteRows = new boolean[image.getHeight()];
         for (int y = 0; y < image.getHeight(); y++) {
             for (int x = 0; x < image.getWidth(); x++) {
@@ -75,11 +70,11 @@ public class VideoMergeCoverTimingTest {
         assertEquals(3, bands);
     }
 
-    private void writeCover(String title, int width, int height, int titleHeight, File target) throws Exception {
-        Method render = HighlightVideoRenderer.class.getDeclaredMethod("writeCover",
-                String.class, int.class, int.class, int.class, File.class);
+    private BufferedImage titleOverlay(String title, int width, int height, int titleHeight) throws Exception {
+        Method render = HighlightVideoRenderer.class.getDeclaredMethod("titleOverlay",
+                String.class, int.class, int.class, int.class);
         render.setAccessible(true);
-        render.invoke(null, title, width, height, titleHeight, target);
+        return (BufferedImage) render.invoke(null, title, width, height, titleHeight);
     }
 
     @Test(timeout = 120000)
@@ -94,13 +89,13 @@ public class VideoMergeCoverTimingTest {
         HighlightVideoRenderer service = new HighlightVideoRenderer();
         File single = root.resolve("single.mp4").toFile();
         assertTrue(service.mergeWithCover(Collections.singletonList(new VideoInterval(source, 0, 3)),
-                single, "Neutral cover", HighlightMaskPlan.empty(), HighlightGame.LOL));
+                single, new HighlightCover("Neutral cover"), HighlightMaskPlan.empty(), HighlightGame.LOL));
         assertAlignedOutput(single, 1080, 1920);
         File horizontal = root.resolve("horizontal $HOME.mp4").toFile();
-        assertTrue(service.mergeWithCover(intervals, horizontal, "Neutral cover", HighlightMaskPlan.empty(), HighlightGame.VALORANT));
+        assertTrue(service.mergeWithCover(intervals, horizontal, new HighlightCover("Neutral cover"), HighlightMaskPlan.empty(), HighlightGame.VALORANT));
         assertAlignedOutput(horizontal, 320, 180);
         File vertical = root.resolve("vertical.mp4").toFile();
-        assertTrue(service.mergeWithCover(intervals, vertical, "Neutral cover", HighlightMaskPlan.empty(), HighlightGame.LOL));
+        assertTrue(service.mergeWithCover(intervals, vertical, new HighlightCover("Neutral cover"), HighlightMaskPlan.empty(), HighlightGame.LOL));
         assertAlignedOutput(vertical, 1080, 1920);
     }
 

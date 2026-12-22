@@ -24,6 +24,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.quartz.Scheduler;
 import com.sh.common.service.WeComBotNotifier;
 import com.sh.config.manager.CommonParamCache;
@@ -37,7 +39,6 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import javax.sql.DataSource;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.*;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
@@ -59,17 +60,21 @@ public class TaskApplicationStartupTest {
             try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
                 Map<String, Object> properties = new HashMap<>();
                 if (mode != null) {
-                    properties.put("streammove.mode", mode);
-                    properties.put("asr.provider", "whisper");
+                    properties.put("STREAMMOVE_MODE", mode);
+                    properties.put("ASR_PROVIDER", "whisper");
                 }
-                context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("role", properties));
+                properties.put("DB_URL", "jdbc:mysql://unused/driver");
+                properties.put("SYSTEM_ENV_FLAG", "sample");
+                context.setEnvironment(deployment(properties));
                 context.getEnvironment().setActiveProfiles("prod");
-                new DeploymentProfiles().postProcessEnvironment(context.getEnvironment(), null);
+                DeploymentProfiles.configure(context.getEnvironment());
                 context.register(StreamerRecordApplication.class);
                 ConfigurationClassPostProcessor processor = new ConfigurationClassPostProcessor();
                 processor.setEnvironment(context.getEnvironment());
                 processor.postProcessBeanDefinitionRegistry(context.getDefaultListableBeanFactory());
                 assertTrue(Arrays.asList(context.getEnvironment().getActiveProfiles()).containsAll(Arrays.asList("driver", "prod")));
+                assertEquals("jdbc:mysql://unused/driver", context.getEnvironment().getProperty("spring.datasource.url"));
+                assertEquals("sample", context.getEnvironment().getProperty("system.env.flag"));
                 assertEquals("com.mysql.cj.jdbc.Driver", context.getEnvironment().getProperty("spring.datasource.driver-class-name"));
                 assertEquals("classpath:mapper/*.xml", context.getEnvironment().getProperty("mybatis.mapper-locations"));
                 assertNull(context.getEnvironment().getProperty("spring.autoconfigure.exclude"));
@@ -95,37 +100,57 @@ public class TaskApplicationStartupTest {
         }
     }
 
-    @Test public void fullTaskApplicationHasNoDatabaseRecordingOrDriverConfiguration() throws IOException {
-        verifyTaskStartup("whisper", "--streammove.config=", "asr.provider=whisper  ");
-        verifyTaskStartup("aliyun", "--streammove.config=");
+    /** 以真实环境变量的命名规则测试，隔离宿主机参数和日志路径。 */
+    private StandardEnvironment deployment(Map<String, Object> variables) {
+        StandardEnvironment environment = new StandardEnvironment();
+        String env = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+        String system = StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME;
+        environment.getPropertySources().replace(env, new SystemEnvironmentPropertySource(env, variables));
+        environment.getPropertySources().replace(system, new MapPropertySource(system, Collections.emptyMap()));
+        return environment;
     }
 
-    @Test public void previousDeploymentLocationStillSelectsTaskWithoutDatabase() throws IOException {
-        verifyTaskStartup("whisper", "--spring.config.location=file:",
-                "spring.profiles.active=prod", "server.servlet.context-path=/api", "asr.provider=whisper");
+    @Test public void taskEnvironmentEnablesWhisperWithoutCloudOrDriver() throws IOException {
+        Map<String, Object> variables = new HashMap<>();
+        File logs = videos.newFolder("whisper-logs");
+        variables.put("LOGGING_FILE_PATH", logs.getPath());
+        variables.put("ASR_PROVIDER", "whisper");
+        variables.put("ASR_WHISPER_URL", "http://localhost:9000/asr");
+        variables.put("PERSON_MASK_URL", "http://localhost:9010/person-mask");
+        variables.put("LLM_MODEL_NAME", "test-model");
+        verifyTaskStartup("whisper", logs, variables);
     }
 
-    /** 旧入口用完整配置替换默认文件，新入口只需提供部署差异。 */
-    private void verifyTaskStartup(String provider, String option, String... extraProperties) throws IOException {
-        SpringApplication application = new SpringApplication(StreamerRecordApplication.class, TestNetworks.class);
+    @Test public void taskUsesDefaultAsrAndAppHomeLogs() {
+        verifyTaskStartup("aliyun", new File(videos.getRoot(), "logs"), new HashMap<>());
+    }
+
+    /** 通过实际启动入口验证变量注入、日志路径、组件选择和角色隔离。 */
+    private void verifyTaskStartup(String provider, File logs, Map<String, Object> variables) {
+        SpringApplication application = StreamerRecordApplication.application();
+        application.addPrimarySources(Collections.singleton(TestNetworks.class));
         application.setWebApplicationType(WebApplicationType.NONE);
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("spring.main.allow-bean-definition-overriding", "true");
-        application.setDefaultProperties(properties);
-        File config = videos.newFile(provider + ".properties");
-        List<String> values = new ArrayList<>(Arrays.asList("streammove.mode=task",
-                "asr.whisper.url=http://localhost:9000/asr", "ocr.server.host=unused", "ocr.server.port=1",
-                "alist.server.host=unused", "alist.server.port=1", "alist.server.username=unused",
-                "alist.server.password=unused", "logging.file.path=" + videos.getRoot(),
-                "sh.video-save.path=" + videos.getRoot(), "sh.account-save.path=" + videos.getRoot()));
-        Collections.addAll(values, extraProperties);
-        Files.write(config.toPath(), values);
-        try (ConfigurableApplicationContext context = application.run("--spring.profiles.active=prod",
-                option + config.getAbsolutePath())) {
+        variables.put("APP_HOME", videos.getRoot().getPath());
+        variables.put("STREAMMOVE_MODE", "task");
+        variables.put("SPRING_PROFILES_ACTIVE", "prod");
+        variables.put("REDIS_HOST", "redis.test");
+        variables.put("ALIST_SERVER_HOST", "unused");
+        variables.put("ALIST_SERVER_USERNAME", "unused");
+        variables.put("ALIST_SERVER_PASSWORD", "unused");
+        variables.put("OCR_SERVER_HOST", "unused");
+        application.setEnvironment(deployment(variables));
+        application.setDefaultProperties(Collections.singletonMap("spring.main.allow-bean-definition-overriding", "true"));
+        try (ConfigurableApplicationContext context = application.run()) {
+            assertEquals("redis.test", context.getEnvironment().getProperty("spring.redis.host"));
+            assertEquals(variables.getOrDefault("PERSON_MASK_URL", ""), context.getEnvironment().getProperty("highlight.person-mask.url"));
+            assertEquals(variables.getOrDefault("LLM_MODEL_NAME", ""), context.getEnvironment().getProperty("langchain4j.open-ai.model-name"));
             assertTrue(Arrays.asList(context.getEnvironment().getActiveProfiles()).containsAll(Arrays.asList("task", "prod")));
+            String[] files = logs.list((dir, name) -> name.startsWith("common-default.log."));
+            assertTrue("Deployment log path must apply before Logback starts", files != null && files.length > 0);
             assertEquals("/api", context.getEnvironment().getProperty("server.servlet.context-path"));
             assertEquals(provider, context.getEnvironment().getProperty("asr.provider"));
             assertEquals("fun-asr", context.getEnvironment().getProperty("asr.aliyun.model"));
+            assertEquals("upos-cs-upcdntx.bilivideo.com", context.getEnvironment().getProperty("recording.upos.download-host"));
             assertNull(context.getEnvironment().getProperty("mybatis.mapper-locations"));
             assertNull(context.getEnvironment().getProperty("spring.datasource.driver-class-name"));
             assertNull(context.getEnvironment().getProperty("sh.init-config.path"));
