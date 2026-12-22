@@ -2,7 +2,7 @@ package com.sh.config.utils;
 
 import cn.hutool.extra.spring.SpringUtil;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
+import org.springframework.core.env.Profiles;
 
 /**
  * @Author caiwen
@@ -15,8 +15,7 @@ public class EnvUtil {
             log.info("applicationContext not inited !!!");
             return false;
         }
-        String activeProfile = SpringUtil.getActiveProfile();
-        return activeProfile != null && StringUtils.equals(activeProfile, "prod");
+        return SpringUtil.getApplicationContext().getEnvironment().acceptsProfiles(Profiles.of("prod"));
     }
 
     public static String getEnvValue(String key) {

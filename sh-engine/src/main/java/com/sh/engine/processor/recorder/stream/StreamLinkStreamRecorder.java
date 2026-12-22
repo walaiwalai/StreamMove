@@ -1,14 +1,16 @@
 package com.sh.engine.processor.recorder.stream;
 
+import com.sh.engine.model.ffmpeg.FfmpegRecordCmd;
+import com.sh.engine.model.ffmpeg.StreamLinkCheckCmd;
+import com.sh.engine.model.ffmpeg.StreamLinkUrlFetchCmd;
 import com.google.common.collect.Maps;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.RecordCmdBuilder;
 import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.model.ffmpeg.*;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -64,7 +66,7 @@ public class StreamLinkStreamRecorder extends StreamRecorder {
         if (!StringUtils.contains(bestResolution, "720") && !StringUtils.contains(bestResolution, "1080")) {
             log.error("Resolution is too low {}, stopping recording...", bestResolution);
             FileUtils.deleteQuietly(new File(savePath));
-            throw new StreamerRecordException(ErrorEnum.RECORD_BAD_QUALITY);
+            throw new StreamMoveException(ErrorCode.RECORD_BAD_QUALITY);
         }
 
         log.info("Resolution is OK {}, start recording...", bestResolution);
@@ -79,7 +81,7 @@ public class StreamLinkStreamRecorder extends StreamRecorder {
         rfCmd.execute(24 * 3600L);
         if (!rfCmd.isNormalExit()) {
             log.error("replay stream record fail, savePath: {}", savePath);
-            throw new StreamerRecordException(ErrorEnum.FFMPEG_EXECUTE_ERROR);
+            throw new StreamMoveException(ErrorCode.FFMPEG_EXECUTE_ERROR);
         }
 
         log.info("replay stream record end, savePath: {}", savePath);
@@ -114,7 +116,7 @@ public class StreamLinkStreamRecorder extends StreamRecorder {
 
             if (!rfCmd.isNormalExit()) {
                 log.error("living stream record fail, savePath: {}", savePath);
-//                throw new StreamerRecordException(ErrorEnum.FFMPEG_EXECUTE_ERROR);
+//                throw new StreamMoveException(ErrorCode.FFMPEG_EXECUTE_ERROR);
             }
         }
         log.info("living stream record end, savePath: {}", savePath);

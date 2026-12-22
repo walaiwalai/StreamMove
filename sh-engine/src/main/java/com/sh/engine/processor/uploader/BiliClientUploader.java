@@ -5,22 +5,22 @@
 //import com.alibaba.fastjson.JSONObject;
 //import com.google.common.collect.Lists;
 //import com.google.common.collect.Maps;
-//import com.sh.config.exception.ErrorEnum;
-//import com.sh.config.exception.StreamerRecordException;
+//import com.sh.common.exception.ErrorCode;
+//import com.sh.common.exception.StreamMoveException;
 //import com.sh.config.manager.ConfigFetcher;
 //import com.sh.config.model.config.StreamerConfig;
-//import com.sh.engine.model.video.RemoteSeverVideo;
-//import com.sh.config.utils.ExecutorPoolUtil;
-//import com.sh.config.utils.HttpClientUtil;
-//import com.sh.config.utils.VideoFileUtil;
+//import com.sh.engine.model.video.UploadedVideo;
+//import com.sh.common.utils.ExecutorPoolUtil;
+//import com.sh.common.utils.HttpClientUtil;
+//import com.sh.common.utils.VideoFileUtil;
 //import com.sh.engine.constant.RecordConstant;
-//import com.sh.engine.constant.UploadPlatformEnum;
+//import com.sh.engine.constant.UploadPlatform;
 //import com.sh.engine.model.StreamerInfoHolder;
 //import com.sh.engine.model.bili.BiliWebPreUploadCommand;
 //import com.sh.engine.model.bili.BiliClientPreUploadParams;
-//import com.sh.engine.processor.uploader.meta.BiliWorkMetaData;
+//import com.sh.engine.processor.uploader.meta.BiliPublicationMetadata;
 //import com.sh.engine.service.VideoMergeService;
-//import com.sh.message.service.MsgSendService;
+//import com.sh.common.service.WeComBotNotifier;
 //import lombok.extern.slf4j.Slf4j;
 //import org.apache.commons.codec.digest.DigestUtils;
 //import org.apache.commons.collections4.CollectionUtils;
@@ -56,7 +56,7 @@
 //@Component
 //public class BiliClientUploader extends Uploader {
 //    @Resource
-//    private MsgSendService msgSendService;
+//    private WeComBotNotifier weComBotNotifier;
 //    @Resource
 //    private VideoMergeService videoMergeService;
 //
@@ -84,7 +84,7 @@
 //
 //    @Override
 //    public String getType() {
-//        return UploadPlatformEnum.BILI_CLIENT.getType();
+//        return UploadPlatform.BILI_CLIENT.getType();
 //    }
 //
 //    @Override
@@ -114,10 +114,10 @@
 //        }
 //
 //        // 1. 上传视频
-//        List<RemoteSeverVideo> remoteVideos = Lists.newArrayList();
+//        List<UploadedVideo> remoteVideos = Lists.newArrayList();
 //        for (int i = 0; i < localVideos.size(); i++) {
 //            File localVideo = localVideos.get(i);
-//            RemoteSeverVideo uploadedVideo = getUploadedVideo(localVideo);
+//            UploadedVideo uploadedVideo = getUploadedVideo(localVideo);
 //            if (uploadedVideo != null) {
 //                log.info("video has been uploaded, will skip, path: {}", localVideo.getAbsolutePath());
 //                remoteVideos.add(uploadedVideo);
@@ -128,21 +128,21 @@
 //            uploadedVideo = uploadOnClient(localVideo);
 //            if (uploadedVideo == null) {
 //                // 上传失败，发送作品为空均视为失败
-//                msgSendService.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站失败！");
-//                throw new StreamerRecordException(ErrorEnum.UPLOAD_CHUNK_ERROR);
+//                weComBotNotifier.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站失败！");
+//                throw new StreamMoveException(ErrorCode.UPLOAD_CHUNK_ERROR);
 //            }
 //
 //            saveUploadedVideo(uploadedVideo);
 //            remoteVideos.add(uploadedVideo);
 //
 //            // 1.2 发消息
-//            msgSendService.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站成功！");
+//            weComBotNotifier.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站成功！");
 //        }
 //
 //        // 2. 提交作品
 //        boolean isPostSuccess = postWork(remoteVideos, recordPath);
 //        if (!isPostSuccess) {
-//            throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR);
+//            throw new StreamMoveException(ErrorCode.POST_WORK_ERROR);
 //        }
 //
 //        // 3. 提交成功清理一下缓存
@@ -182,7 +182,7 @@
 //        // 合并视频片头
 //        boolean success = videoMergeService.concatDiffVideos(localFps, targetFile);
 //        String msgPrefix = success ? "合并视频片头完成！路径为：" : "合并视频片头失败！路径为：";
-//        msgSendService.sendText(msgPrefix + targetFile.getAbsolutePath());
+//        weComBotNotifier.sendText(msgPrefix + targetFile.getAbsolutePath());
 //    }
 //
 //    /**
@@ -220,7 +220,7 @@
 //        return res;
 //    }
 //
-//    private RemoteSeverVideo uploadOnClient(File videoFile) throws Exception {
+//    private UploadedVideo uploadOnClient(File videoFile) throws Exception {
 //        BiliWebPreUploadCommand command = new BiliWebPreUploadCommand(videoFile);
 //        command.doClientPreUp();
 //
@@ -274,7 +274,7 @@
 //            return null;
 //        }
 //
-//        return new RemoteSeverVideo(serverFileName, videoFile.getAbsolutePath());
+//        return new UploadedVideo(serverFileName, videoFile.getAbsolutePath());
 //    }
 //
 //    private boolean uploadChunk(String uploadUrl, File targetFile, Integer chunkNo, Integer totalChunks, Integer curChunkSize, Long curChunkStart) {
@@ -383,8 +383,8 @@
 //    }
 //
 //
-//    private boolean postWork(List<RemoteSeverVideo> remoteSeverVideos, String recordPath) {
-//        if (CollectionUtils.isEmpty(remoteSeverVideos)) {
+//    private boolean postWork(List<UploadedVideo> uploadedVideos, String recordPath) {
+//        if (CollectionUtils.isEmpty(uploadedVideos)) {
 //            return false;
 //        }
 //
@@ -394,13 +394,13 @@
 //            try {
 //                Thread.sleep(CHUNK_RETRY_DELAY);
 //                String resp = HttpClientUtil.sendPost(postWorkUrl, CLIENT_HEADERS,
-//                        buildPostWorkParamOnClient(remoteSeverVideos, recordPath));
+//                        buildPostWorkParamOnClient(uploadedVideos, recordPath));
 //                JSONObject respObj = JSONObject.parseObject(resp);
 //                if (Objects.equals(respObj.getString("code"), "0")) {
 //                    log.info("postWork success, video is uploaded, recordPath: {}", recordPath);
 //                    return true;
 //                } else {
-//                    log.error("postWork failed, res: {}, title: {}, retry: {}/{}.", resp, JSON.toJSONString(remoteSeverVideos), i + 1, RETRY_COUNT);
+//                    log.error("postWork failed, res: {}, title: {}, retry: {}/{}.", resp, JSON.toJSONString(uploadedVideos), i + 1, RETRY_COUNT);
 //                }
 //            } catch (Exception e) {
 //                log.error("postWork error, retry: {}/{}", i + 1, RETRY_COUNT, e);
@@ -409,30 +409,30 @@
 //        return false;
 //    }
 //
-//    private JSONObject buildPostWorkParamOnClient(List<RemoteSeverVideo> remoteSeverVideos, String recordPath) {
+//    private JSONObject buildPostWorkParamOnClient(List<UploadedVideo> uploadedVideos, String recordPath) {
 //        String streamerName = StreamerInfoHolder.getCurStreamerName();
 //        StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(streamerName);
-//        BiliWorkMetaData workMetaData = (BiliWorkMetaData) new UploaderFactory.BiliMetaDataBuilder().buildMetaData(streamerConfig, recordPath);
+//        BiliPublicationMetadata publicationMetadata = (BiliPublicationMetadata) new PublicationService.BiliMetaDataBuilder().buildMetaData(streamerConfig, recordPath);
 //
 //        List<JSONObject> videoObjs = Lists.newArrayList();
-//        for (RemoteSeverVideo remoteSeverVideo : remoteSeverVideos) {
+//        for (UploadedVideo uploadedVideo : uploadedVideos) {
 //            JSONObject videoObj = new JSONObject();
-//            videoObj.put("title", FileUtil.getPrefix(remoteSeverVideo.getLocalFilePath()));
-//            videoObj.put("filename", remoteSeverVideo.getServerFileName());
+//            videoObj.put("title", FileUtil.getPrefix(uploadedVideo.getLocalFilePath()));
+//            videoObj.put("filename", uploadedVideo.getServerFileName());
 //            videoObjs.add(videoObj);
 //        }
 //        String thumbnailUrl = uploadThumbnail(recordPath);
 //
 //        JSONObject params = new JSONObject();
-//        params.put("cover", StringUtils.isBlank(thumbnailUrl) ? workMetaData.getCover() : thumbnailUrl);
+//        params.put("cover", StringUtils.isBlank(thumbnailUrl) ? publicationMetadata.getCover() : thumbnailUrl);
 //        params.put("build", 1088);
-//        params.put("title", workMetaData.getTitle());
-//        params.put("tid", workMetaData.getTid());
-//        params.put("tag", StringUtils.join(workMetaData.getTags(), ","));
-//        params.put("desc", workMetaData.getDesc());
-//        params.put("dynamic", workMetaData.getDynamic());
+//        params.put("title", publicationMetadata.getTitle());
+//        params.put("tid", publicationMetadata.getTid());
+//        params.put("tag", StringUtils.join(publicationMetadata.getTags(), ","));
+//        params.put("desc", publicationMetadata.getDesc());
+//        params.put("dynamic", publicationMetadata.getDynamic());
 //        params.put("copyright", 1);
-//        params.put("source", workMetaData.getSource());
+//        params.put("source", publicationMetadata.getSource());
 //        params.put("videos", videoObjs);
 //        params.put("no_reprint", 0);
 //        params.put("open_elec", 1);

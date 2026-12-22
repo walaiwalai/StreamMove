@@ -1,5 +1,6 @@
 package com.sh.engine.model.ffmpeg;
 
+import com.sh.common.media.AbstractCmd;
 import com.sh.engine.model.video.StreamMetaInfo;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;

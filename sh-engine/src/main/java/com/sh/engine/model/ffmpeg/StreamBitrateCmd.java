@@ -1,5 +1,6 @@
 package com.sh.engine.model.ffmpeg;
 
+import com.sh.common.media.AbstractCmd;
 import lombok.extern.slf4j.Slf4j;
 
 /**

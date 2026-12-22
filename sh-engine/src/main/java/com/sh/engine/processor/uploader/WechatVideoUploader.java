@@ -5,15 +5,15 @@
 //import com.microsoft.playwright.*;
 //import com.microsoft.playwright.options.AriaRole;
 //import com.microsoft.playwright.options.Cookie;
-//import com.sh.config.exception.ErrorEnum;
-//import com.sh.config.exception.StreamerRecordException;
+//import com.sh.common.exception.ErrorCode;
+//import com.sh.common.exception.StreamMoveException;
 //import com.sh.config.manager.CacheManager;
 //import com.sh.config.manager.ConfigFetcher;
-//import com.sh.config.utils.FileStoreUtil;
-//import com.sh.config.utils.PictureFileUtil;
-//import com.sh.engine.constant.UploadPlatformEnum;
-//import com.sh.engine.processor.uploader.meta.WechatVideoMetaData;
-//import com.sh.message.service.MsgSendService;
+//import com.sh.common.utils.FileStoreUtil;
+//import com.sh.common.utils.PictureFileUtil;
+//import com.sh.engine.constant.UploadPlatform;
+//import com.sh.engine.processor.uploader.meta.PublicationMetadata;
+//import com.sh.common.service.WeComBotNotifier;
 //import lombok.extern.slf4j.Slf4j;
 //import org.apache.commons.collections4.CollectionUtils;
 //import org.apache.commons.lang3.StringUtils;
@@ -39,7 +39,7 @@
 //    @Resource
 //    private CacheManager cacheManager;
 //    @Resource
-//    private MsgSendService msgSendService;
+//    private WeComBotNotifier weComBotNotifier;
 //    @Value("${playwright.headless}")
 //    private boolean headless;
 //    @Value("${playwright.execute.path}")
@@ -49,13 +49,13 @@
 //
 //    @Override
 //    public String getType() {
-//        return UploadPlatformEnum.WECHAT_VIDEO.getType();
+//        return UploadPlatform.WECHAT_VIDEO.getType();
 //    }
 //
 //    @Override
 //    public void setUp() {
 //        if (cacheManager.hasKey(IS_SETTING_UP)) {
-//            throw new StreamerRecordException(ErrorEnum.UPLOAD_COOKIES_IS_FETCHING);
+//            throw new StreamMoveException(ErrorCode.UPLOAD_COOKIES_IS_FETCHING);
 //        }
 //
 //        cacheManager.set(IS_SETTING_UP, 1, 300, TimeUnit.SECONDS);
@@ -70,7 +70,7 @@
 //    }
 //
 //    private void genCookies() {
-//        File accountFile = getAccoutFile();
+//        File accountFile = getAccountFile();
 //
 //        try (Playwright playwright = Playwright.create()) {
 //            Browser browser = playwright.chromium().launch(buildOptions());
@@ -84,9 +84,9 @@
 //
 //            // 获取二维码图片的 src 属性
 //            String imgElement = page.locator("img.qrcode").getAttribute("src");
-//            File qrCodeFile = PictureFileUtil.saveBase64Image(imgElement, UploaderFactory.getQrCodeFileName(getType()));
-//            msgSendService.sendText("微信视频号需要扫码验证，扫描下方二维码");
-//            msgSendService.sendImage(qrCodeFile);
+//            File qrCodeFile = PictureFileUtil.saveBase64Image(imgElement, PublicationService.getQrCodeFileName(getType()));
+//            weComBotNotifier.sendText("微信视频号需要扫码验证，扫描下方二维码");
+//            weComBotNotifier.sendImage(qrCodeFile);
 //
 //            // 检查扫码状态
 //            Locator successImgDiv = page.locator(".mask").first();
@@ -150,7 +150,7 @@
 //    }
 //
 //    private boolean checkAccountValid() {
-//        File accountFile = getAccoutFile();
+//        File accountFile = getAccountFile();
 //        if (!accountFile.exists()) {
 //            return false;
 //        }
@@ -184,10 +184,10 @@
 //    private boolean doUpload(String recordPath) {
 //        File targetFile = new File(recordPath, "highlight.mp4");
 //        String workFilePath = targetFile.getAbsolutePath();
-//        String cookiesPath = getAccoutFile().getAbsolutePath();
-//        WechatVideoMetaData metaData = FileStoreUtil.loadFromFile(
-//                new File(recordPath, UploaderFactory.getMetaFileName(getType())),
-//                new TypeReference<WechatVideoMetaData>() {
+//        String cookiesPath = getAccountFile().getAbsolutePath();
+//        PublicationMetadata metaData = FileStoreUtil.loadFromFile(
+//                new File(recordPath, PublicationService.getMetaFileName(getType())),
+//                new TypeReference<PublicationMetadata>() {
 //                });
 //
 //        try (Playwright playwright = Playwright.create()) {
@@ -245,7 +245,7 @@
 //        page.locator("input[type='file'][accept*='video']").setInputFiles(Paths.get(workFilePath));
 //    }
 //
-//    private void addTitleTags(Page page, String workFilePath, WechatVideoMetaData metaData) {
+//    private void addTitleTags(Page page, String workFilePath, PublicationMetadata metaData) {
 //        page.locator("div.input-editor").click();
 //        page.keyboard().type(metaData.getTitle());
 //        for (String tag : metaData.getTags()) {
@@ -256,7 +256,7 @@
 //        log.info("add tag success, type: {}, path: {}, tags: {}", getType(), workFilePath, metaData.getTags());
 //    }
 //
-//    private void addOriginal(Page page, WechatVideoMetaData metaData) {
+//    private void addOriginal(Page page, PublicationMetadata metaData) {
 //        // 检查是否存在 "视频为原创" 复选框
 //        if (page.getByLabel("视频为原创").count() > 0) {
 //            page.getByLabel("视频为原创").check();
@@ -295,7 +295,7 @@
 //        }
 //    }
 //
-//    private void detectUploadStatus(Page page, String workFilePath, WechatVideoMetaData metaData) {
+//    private void detectUploadStatus(Page page, String workFilePath, PublicationMetadata metaData) {
 //        int errorCnt = 0;
 //        while (errorCnt < 10) {
 //            try {
@@ -336,7 +336,7 @@
 //        }
 //    }
 //
-////    private void addToCollection(Page page, WechatVideoMetaData metaData) {
+////    private void addToCollection(Page page, PublicationMetadata metaData) {
 ////        String streamerName = StreamerInfoHolder.getCurStreamerName();
 ////        String collName = streamerName + "直播录像";
 ////        page.locator(".post-album-wrap").click();

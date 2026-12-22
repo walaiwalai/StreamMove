@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertNull;
 
 public class StatusManagerTest {
     @Test
@@ -69,5 +70,22 @@ public class StatusManagerTest {
         } finally {
             statusManager.deleteRoomPathStatus(name);
         }
+    }
+
+    @Test
+    public void submissionOnlyTracksPlatformAndDirectoryUntilRelease() {
+        StatusManager status = new StatusManager();
+        String path = UUID.randomUUID().toString();
+        status.lockRecordForSubmission(path, "QUARK_PAN");
+        try {
+            assertEquals("QUARK_PAN", status.getCurPlatform(path));
+            assertTrue(status.isPathOccupied(path, "主播"));
+            assertTrue(status.printInfo().contains("platform: QUARK_PAN, path: " + path + "\n"));
+        } finally {
+            status.releaseRecordForSubmission(path);
+        }
+        assertNull(status.getCurPlatform(path));
+        assertFalse(status.isPathOccupied(path, "主播"));
+        assertFalse(status.printInfo().contains(path));
     }
 }

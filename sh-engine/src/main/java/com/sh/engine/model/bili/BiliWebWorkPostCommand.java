@@ -4,17 +4,17 @@ import cn.hutool.core.io.FileUtil;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.utils.OkHttpClientUtil;
-import com.sh.config.utils.PictureFileUtil;
+import com.sh.common.utils.OkHttpClientUtil;
+import com.sh.common.utils.PictureFileUtil;
 import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.model.video.RemoteSeverVideo;
-import com.sh.engine.processor.uploader.UploaderFactory;
-import com.sh.engine.processor.uploader.meta.BiliWorkMetaData;
+import com.sh.common.uploader.UploadedVideo;
+import com.sh.engine.processor.uploader.RecordingMetadata;
+import com.sh.engine.processor.uploader.BiliPublicationMetadata;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.FormBody;
 import okhttp3.MediaType;
@@ -34,12 +34,12 @@ public class BiliWebWorkPostCommand {
     private static final int CHUNK_RETRY = 10;
     private static final int CHUNK_RETRY_DELAY = 500;
 
-    private List<RemoteSeverVideo> remoteSeverVideos;
+    private List<UploadedVideo> uploadedVideos;
     private String recordPath;
     private final String cookies;
 
-    public BiliWebWorkPostCommand(List<RemoteSeverVideo> remoteSeverVideos, String recordPath, String cookies) {
-        this.remoteSeverVideos = remoteSeverVideos;
+    public BiliWebWorkPostCommand(List<UploadedVideo> uploadedVideos, String recordPath, String cookies) {
+        this.uploadedVideos = uploadedVideos;
         this.recordPath = recordPath;
         this.cookies = cookies;
     }
@@ -100,29 +100,28 @@ public class BiliWebWorkPostCommand {
     private JSONObject buildPostWorkParamOnWeb() {
         String streamerName = StreamerInfoHolder.getCurStreamerName();
         StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(streamerName);
-        BiliWorkMetaData workMetaData = (BiliWorkMetaData) new UploaderFactory.BiliMetaDataBuilder()
-                .buildMetaData(streamerConfig, this.recordPath);
+        BiliPublicationMetadata publicationMetadata = RecordingMetadata.forBili(streamerConfig, this.recordPath);
 
 
         List<JSONObject> videoObjs = Lists.newArrayList();
-        for (RemoteSeverVideo remoteSeverVideo : this.remoteSeverVideos) {
+        for (UploadedVideo uploadedVideo : this.uploadedVideos) {
             JSONObject videoObj = new JSONObject();
-            videoObj.put("title", FileUtil.getPrefix(remoteSeverVideo.getLocalFilePath()));
-            videoObj.put("filename", remoteSeverVideo.getServerFileName());
+            videoObj.put("title", FileUtil.getPrefix(uploadedVideo.getLocalFilePath()));
+            videoObj.put("filename", uploadedVideo.getServerFileName());
             videoObjs.add(videoObj);
         }
 
         String thumbnailUrl = uploadThumbnail();
 
         JSONObject params = new JSONObject();
-        params.put("cover", StringUtils.isBlank(thumbnailUrl) ? workMetaData.getCover() : thumbnailUrl);
-        params.put("title", workMetaData.getTitle());
-        params.put("tid", workMetaData.getTid());
-        params.put("tag", StringUtils.join(workMetaData.getTags(), ","));
-        params.put("desc", workMetaData.getDesc());
-        params.put("dynamic", workMetaData.getDynamic());
-        params.put("copyright", workMetaData.getCopyright());
-        params.put("source", workMetaData.getSource());
+        params.put("cover", StringUtils.isBlank(thumbnailUrl) ? publicationMetadata.getCover() : thumbnailUrl);
+        params.put("title", publicationMetadata.getTitle());
+        params.put("tid", publicationMetadata.getTid());
+        params.put("tag", StringUtils.join(publicationMetadata.getTags(), ","));
+        params.put("desc", publicationMetadata.getDesc());
+        params.put("dynamic", publicationMetadata.getDynamic());
+        params.put("copyright", publicationMetadata.getCopyright());
+        params.put("source", publicationMetadata.getSource());
         params.put("videos", videoObjs);
         params.put("no_reprint", 0);
         params.put("open_elec", 1);
@@ -144,16 +143,16 @@ public class BiliWebWorkPostCommand {
             return null;
         }
 
-        return uploadCover("data:image/jpeg;base64," + base64Content, cookies, ErrorEnum.POST_WORK_ERROR);
+        return uploadCover("data:image/jpeg;base64," + base64Content, cookies, ErrorCode.POST_WORK_ERROR);
     }
 
     /**
      * 将图片 data URL 上传到 B 站，返回 B 站托管的封面地址。
      */
-    static String uploadCover(String imageDataUrl, String cookies, ErrorEnum error) {
+    static String uploadCover(String imageDataUrl, String cookies, ErrorCode error) {
         String csrf = StringUtils.substringBetween(cookies + ";", "bili_jct=", ";");
         if (StringUtils.isBlank(csrf)) {
-            throw new StreamerRecordException(error, "Missing Bilibili CSRF token for cover upload");
+            throw new StreamMoveException(error, "Missing Bilibili CSRF token for cover upload");
         }
         RequestBody requestBody = new FormBody.Builder()
                 .add("csrf", csrf)
@@ -169,13 +168,13 @@ public class BiliWebWorkPostCommand {
         try {
             response = JSONObject.parseObject(OkHttpClientUtil.execute(request));
         } catch (RuntimeException e) {
-            throw new StreamerRecordException(error, "Bilibili cover upload request failed", e);
+            throw new StreamMoveException(error, "Bilibili cover upload request failed", e);
         }
         JSONObject data = response == null ? null : response.getJSONObject("data");
         String url = data == null ? null : data.getString("url");
         if (response == null || response.getInteger("code") == null
                 || response.getIntValue("code") != 0 || StringUtils.isBlank(url)) {
-            throw new StreamerRecordException(error,
+            throw new StreamMoveException(error,
                     "Bilibili cover upload returned no URL, code=" + (response == null ? "null" : response.getString("code")));
         }
         return url;

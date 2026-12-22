@@ -3,10 +3,8 @@ package com.sh.engine.model;
 import cn.hutool.extra.spring.SpringUtil;
 import com.google.common.collect.Lists;
 import com.sh.config.manager.CommonParamCache;
-import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.utils.VideoFileUtil;
 import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.constant.StreamChannelTypeEnum;
 import com.sh.engine.model.ffmpeg.StreamBitrateCmd;
@@ -29,6 +27,7 @@ import java.util.Objects;
  **/
 @Slf4j
 public class RecordCmdBuilder {
+    private static final String SEG_FILE_PREFIX = "P%02d";
     private final StreamerConfig streamerConfig;
     private final int streamChannelType;
     private final String savePath;
@@ -70,11 +69,7 @@ public class RecordCmdBuilder {
     }
 
     public RecordCmdBuilder streamlink(String url, String qualityParam) {
-        Integer segStartIndex = FileUtils.listFiles(new File(savePath), new String[]{this.recordFormat}, false)
-                .stream()
-                .map(file -> VideoFileUtil.genIndex(file.getName()))
-                .max(Integer::compare)
-                .orElse(0) + 1;
+        int segStartIndex = nextSegmentIndex();
         List<String> streamLinkParams = Lists.newArrayList(
                 "streamlink", StringUtils.join(buildStreamlinkChannelParams(), " "),
                 "--stream-segment-threads 2",
@@ -120,11 +115,7 @@ public class RecordCmdBuilder {
     }
 
     public RecordCmdBuilder streamUrl(String streamUrl) {
-        Integer segStartIndex = FileUtils.listFiles(new File(savePath), new String[]{this.recordFormat}, false)
-                .stream()
-                .map(file -> VideoFileUtil.genIndex(file.getName()))
-                .max(Integer::compare)
-                .orElse(0) + 1;
+        int segStartIndex = nextSegmentIndex();
 
         ArrayList<String> streamUrls = Lists.newArrayList("\"" + streamUrl + "\"");
         if (recordByTime) {
@@ -154,12 +145,7 @@ public class RecordCmdBuilder {
     }
 
     public RecordCmdBuilder vodM3u8(String audioM3u8Url, String videoM3u8Url) {
-        // 计算分端视频开始index(默认从1开始)
-        Integer segStartIndex = FileUtils.listFiles(new File(savePath), new String[]{this.recordFormat}, false)
-                .stream()
-                .map(file -> VideoFileUtil.genIndex(file.getName()))
-                .max(Integer::compare)
-                .orElse(0) + 1;
+        int segStartIndex = nextSegmentIndex();
 
 
         ArrayList<String> streamUrls = Lists.newArrayList("\"" + audioM3u8Url + "\"", "\"" + videoM3u8Url + "\"");
@@ -187,12 +173,7 @@ public class RecordCmdBuilder {
     }
 
     public RecordCmdBuilder vodM3u8(String mergeM3u8Url) {
-        // 计算分端视频开始index(默认从1开始)
-        int segStartIndex = FileUtils.listFiles(new File(savePath), new String[]{this.recordFormat}, false)
-                .stream()
-                .map(file -> VideoFileUtil.genIndex(file.getName()))
-                .max(Integer::compare)
-                .orElse(0) + 1;
+        int segStartIndex = nextSegmentIndex();
         ArrayList<String> streamUrls = Lists.newArrayList("\"" + mergeM3u8Url + "\"");
         if (recordByTime) {
             this.cmdParams = buildFfmpegByTime(streamUrls, savePath, segStartIndex);
@@ -221,6 +202,19 @@ public class RecordCmdBuilder {
         return StringUtils.join(cmdParams, " ");
     }
 
+    /** 续录沿用本目录同格式的分片序号，从 1 开始。 */
+    private int nextSegmentIndex() {
+        int maxIndex = 0;
+        for (File file : FileUtils.listFiles(new File(savePath), new String[]{recordFormat}, false)) {
+            String name = file.getName();
+            String stem = name.substring(0, name.lastIndexOf('.'));
+            if (!stem.matches("P[0-9]{1,9}")) { continue; }
+            int index = Integer.parseInt(stem.substring(1));
+            maxIndex = Math.max(maxIndex, index);
+        }
+        return maxIndex + 1;
+    }
+
     private List<String> buildStreamlinkChannelParams() {
         List<String> extraArgs = Lists.newArrayList();
         // twitch额外参数
@@ -246,7 +240,7 @@ public class RecordCmdBuilder {
     }
 
     private List<String> buildFfmpegByTime(List<String> sourceUrls, String recordPath, int segStartIndex) {
-        File segFile = new File(recordPath, VideoFileUtil.SEG_FILE_PREFIX + "." + this.recordFormat);
+        File segFile = new File(recordPath, SEG_FILE_PREFIX + "." + this.recordFormat);
         boolean isMp4 = "mp4".equals(this.recordFormat) || "m4a".equals(this.recordFormat);
 
         // 构建参数

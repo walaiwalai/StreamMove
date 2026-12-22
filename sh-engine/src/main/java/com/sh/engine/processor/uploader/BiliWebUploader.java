@@ -1,25 +1,26 @@
 package com.sh.engine.processor.uploader;
 
+import com.sh.common.uploader.UploadRequest;
+import com.sh.common.uploader.Uploader;
 import cn.hutool.core.io.FileUtil;
-import com.sh.config.configuration.DriverMode;
 import com.google.common.collect.Lists;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.config.utils.VideoFileUtil;
-import com.sh.engine.constant.RecordConstant;
-import com.sh.engine.constant.UploadPlatformEnum;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.engine.util.RecordingDirectory;
+import com.sh.common.constant.RecordingFiles;
+import com.sh.common.constant.UploadPlatform;
 import com.sh.engine.model.StreamerInfoHolder;
 import com.sh.engine.model.bili.BiliWebWorkPostCommand;
 import com.sh.engine.model.bili.BiliWebSeasonCommand;
 import com.sh.engine.model.bili.BiliWebVideoUploadCommand;
-import com.sh.engine.model.video.RemoteSeverVideo;
+import com.sh.common.uploader.UploadedVideo;
 import com.sh.engine.service.VideoMergeService;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
@@ -39,10 +40,9 @@ import java.util.stream.Collectors;
  **/
 @Slf4j
 @Component
-@DriverMode
 public class BiliWebUploader extends Uploader {
     @Resource
-    private MsgSendService msgSendService;
+    private WeComBotNotifier weComBotNotifier;
     @Resource
     private VideoMergeService videoMergeService;
     @Resource
@@ -52,12 +52,7 @@ public class BiliWebUploader extends Uploader {
 
     @Override
     public String getType() {
-        return UploadPlatformEnum.BILI_WEB.getType();
-    }
-
-    @Override
-    public int getMaxUploadParallel() {
-        return 2;
+        return UploadPlatform.BILI_WEB.getType();
     }
 
     @Override
@@ -76,10 +71,10 @@ public class BiliWebUploader extends Uploader {
         String cookies = resolveBiliCookies();
 
         // 1. 上传视频
-        List<RemoteSeverVideo> remoteVideos = Lists.newArrayList();
+        List<UploadedVideo> remoteVideos = Lists.newArrayList();
         for (int i = 0; i < localVideos.size(); i++) {
             File localVideo = localVideos.get(i);
-            RemoteSeverVideo uploadedVideo = getUploadedVideo(recordPath, localVideo);
+            UploadedVideo uploadedVideo = getUploadedVideo(recordPath, localVideo);
             if (uploadedVideo != null) {
                 log.info("video has been uploaded, will skip, path: {}", localVideo.getAbsolutePath());
                 remoteVideos.add(uploadedVideo);
@@ -92,23 +87,23 @@ public class BiliWebUploader extends Uploader {
 
             if (uploadedVideo == null) {
                 // 上传失败，发送作品为空均视为失败
-                msgSendService.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站失败！");
-                throw new StreamerRecordException(ErrorEnum.UPLOAD_CHUNK_ERROR);
+                weComBotNotifier.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站失败！");
+                throw new StreamMoveException(ErrorCode.UPLOAD_CHUNK_ERROR);
             }
 
             saveUploadedVideo(recordPath, uploadedVideo);
             remoteVideos.add(uploadedVideo);
 
             // 1.2 发消息
-            msgSendService.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站成功！");
+            weComBotNotifier.sendText(localVideo.getAbsolutePath() + "路径下的视频上传B站成功！");
         }
 
         // 2. 提交作品
-        FileStatusModel fileStatus = FileStatusModel.loadFromFile(recordPath);
+        RecordingProgress fileStatus = RecordingProgress.loadFromFile(recordPath);
         Long aid = Optional.ofNullable(fileStatus.getBiliWebPostedAid()).orElseGet(() -> {
             Long postedAid = new BiliWebWorkPostCommand(remoteVideos, recordPath, cookies).postWork();
             if (postedAid == null) {
-                throw new StreamerRecordException(ErrorEnum.POST_WORK_ERROR);
+                throw new StreamMoveException(ErrorCode.POST_WORK_ERROR);
             }
             fileStatus.setBiliWebPostedAid(postedAid);
             fileStatus.writeSelfToFile(recordPath);
@@ -130,7 +125,7 @@ public class BiliWebUploader extends Uploader {
         String cookies = StringUtils.isNotBlank(streamerConfig.getCertainBiliCookies())
                 ? streamerConfig.getCertainBiliCookies() : commonParamCache.get(CommonParamKey.BILI_COOKIES);
         if (StringUtils.isBlank(cookies)) {
-            throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR,
+            throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR,
                     "Missing Bilibili Cookie for streamer=" + streamerName);
         }
         return cookies;
@@ -153,7 +148,7 @@ public class BiliWebUploader extends Uploader {
             exclusiveDir.mkdirs();
         }
 
-        File targetFile = new File(exclusiveDir, RecordConstant.HL_VIDEO);
+        File targetFile = new File(exclusiveDir, RecordingFiles.HL_VIDEO);
         if (targetFile.exists()) {
             return;
         }
@@ -161,7 +156,7 @@ public class BiliWebUploader extends Uploader {
         // 根据streamerName的hash随机取BiliOpeningAnimations的片头
         int index = Math.abs(recordPath.hashCode() % biliOpeningAnimations.size());
         String biliOpeningAnimation = biliOpeningAnimations.get(index);
-        List<String> localFps = VideoFileUtil.listRecordedFiles(highlightTmpDir.getAbsolutePath())
+        List<String> localFps = RecordingDirectory.listRecordedFiles(highlightTmpDir.getAbsolutePath())
                 .stream()
                 .sorted(Comparator.comparingLong(File::lastModified))
                 .map(File::getAbsolutePath)
@@ -173,7 +168,7 @@ public class BiliWebUploader extends Uploader {
         // 合并视频片头
         boolean success = videoMergeService.concatDiffVideos(localFps, targetFile);
         String msgPrefix = success ? "合并视频片头完成！路径为：" : "合并视频片头失败！路径为：";
-        msgSendService.sendText(msgPrefix + targetFile.getAbsolutePath());
+        weComBotNotifier.sendText(msgPrefix + targetFile.getAbsolutePath());
     }
 
     /**
@@ -190,7 +185,7 @@ public class BiliWebUploader extends Uploader {
         List<File> allVideos = request.getVideos()
                 .stream()
                 .filter(file -> FileUtil.size(file) >= videoPartLimitSize)
-                .sorted(Comparator.comparing(file -> !RecordConstant.HL_VIDEO.equals(file.getName())))
+                .sorted(Comparator.comparing(file -> !RecordingFiles.HL_VIDEO.equals(file.getName())))
                 .collect(Collectors.toList());
 
 
@@ -198,7 +193,7 @@ public class BiliWebUploader extends Uploader {
         File exclusiveDir = new File(recordPath, getType());
         Collection<File> exclusiveFiles;
         if (exclusiveDir.exists()) {
-            exclusiveFiles = VideoFileUtil.listRecordedFiles(exclusiveDir.getAbsolutePath());
+            exclusiveFiles = RecordingDirectory.listRecordedFiles(exclusiveDir.getAbsolutePath());
         } else {
             exclusiveFiles = Collections.emptyList();
         }

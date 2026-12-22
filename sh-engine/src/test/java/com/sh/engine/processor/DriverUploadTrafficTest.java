@@ -1,16 +1,17 @@
 package com.sh.engine.processor;
 
+import com.sh.common.constant.UploadPlatform;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.engine.processor.uploader.BiliWebUploader;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.engine.processor.uploader.UploadRequest;
-import com.sh.engine.processor.uploader.Uploader;
-import com.sh.engine.processor.uploader.UploaderFactory;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.uploader.UploadRequest;
+import com.sh.common.uploader.Uploader;
+import com.sh.common.uploader.PublicationService;
+import com.sh.common.service.WeComBotNotifier;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.Semaphore;
@@ -30,24 +31,22 @@ public class DriverUploadTrafficTest {
 
     private final WorkUploadStageProcessor processor = new WorkUploadStageProcessor();
     private final StatusManager status = new StatusManager();
-    private final MsgSendService messages = mock(MsgSendService.class);
-    private Field uploaders;
-    private Field permits;
-    private Object originalUploaders;
-    private Object originalPermits;
+    private final WeComBotNotifier messages = mock(WeComBotNotifier.class);
+    private final PublicationService publicationService = new PublicationService();
+    private final List<Uploader> uploaders = new ArrayList<>();
     private Method upload;
 
     @Before public void preparePublication() throws Exception {
-        uploaders = UploaderFactory.class.getDeclaredField("uploaderMap");
-        permits = UploaderFactory.class.getDeclaredField("uploaderSemaphoreMap");
-        uploaders.setAccessible(true);
-        permits.setAccessible(true);
-        originalUploaders = uploaders.get(null);
-        originalPermits = permits.get(null);
+        Field registered = PublicationService.class.getDeclaredField("uploaders");
+        registered.setAccessible(true);
+        registered.set(publicationService, uploaders);
+        Field publications = WorkUploadStageProcessor.class.getDeclaredField("publicationService");
+        publications.setAccessible(true);
+        publications.set(processor, publicationService);
         Field statuses = WorkUploadStageProcessor.class.getDeclaredField("statusManager");
         statuses.setAccessible(true);
         statuses.set(processor, status);
-        Field notifications = WorkUploadStageProcessor.class.getDeclaredField("msgSendService");
+        Field notifications = WorkUploadStageProcessor.class.getDeclaredField("weComBotNotifier");
         notifications.setAccessible(true);
         notifications.set(processor, messages);
         upload = WorkUploadStageProcessor.class.getDeclaredMethod("uploadRecording",
@@ -55,48 +54,53 @@ public class DriverUploadTrafficTest {
         upload.setAccessible(true);
     }
 
-    @After public void restorePublication() throws Exception {
-        uploaders.set(null, originalUploaders);
-        permits.set(null, originalPermits);
+    private void useUploader(String platform, Uploader uploader) {
+        when(uploader.getType()).thenReturn(platform);
+        uploaders.clear();
+        uploaders.add(uploader);
     }
 
     @Test public void busyPlatformDoesNotReportFailureOrStartRetention() throws Exception {
         File raw = temp.newFile("P01.mp4");
         Files.write(raw.toPath(), new byte[]{1});
         String path = raw.getParent();
-        new FileStatusModel().writeSelfToFile(path);
+        new RecordingProgress().writeSelfToFile(path);
         Uploader uploader = mock(Uploader.class);
-        Semaphore permit = new Semaphore(0);
-        uploaders.set(null, Collections.singletonMap("ALI_PAN", uploader));
-        permits.set(null, Collections.singletonMap("ALI_PAN", permit));
+        Semaphore permit = UploadPlatform.ALI_PAN.getUploadSlots();
+        useUploader("ALI_PAN", uploader);
         StreamerConfig config = StreamerConfig.builder().name("test").build();
-        upload.invoke(processor, path, "ALI_PAN", Collections.singletonList(raw), config);
-        verifyNoInteractions(messages, uploader);
-        assertTrue(FileStatusModel.loadFromFile(path).getFirstPostFailureTimeMap().isEmpty());
-        assertFalse(status.isPathOccupied(path, "test"));
-        permit.release();
+        assertTrue(permit.tryAcquire());
+        try {
+            upload.invoke(processor, path, "ALI_PAN", Collections.singletonList(raw), config);
+            verifyNoInteractions(messages);
+            verify(uploader, never()).upload(any());
+            assertTrue(RecordingProgress.loadFromFile(path).getFirstPostFailureTimeMap().isEmpty());
+            assertFalse(status.isPathOccupied(path, "test"));
+        } finally {
+            permit.release();
+        }
         upload.invoke(processor, path, "ALI_PAN", Collections.singletonList(raw), config);
         verify(messages).sendText(contains("失败"));
-        assertTrue(FileStatusModel.loadFromFile(path).getFirstPostFailureTimeMap().containsKey("ALI_PAN"));
+        assertTrue(RecordingProgress.loadFromFile(path).getFirstPostFailureTimeMap().containsKey("ALI_PAN"));
     }
 
     @Test public void overlappingPublicationCannotClearAnotherUploadOrRecordSkippedPlatforms() throws Exception {
         File raw = temp.newFile("P01.mp4");
         Files.write(raw.toPath(), new byte[]{1});
         String path = raw.getParent();
-        new FileStatusModel().writeSelfToFile(path);
+        new RecordingProgress().writeSelfToFile(path);
         Uploader uploader = mock(Uploader.class);
-        uploaders.set(null, Collections.singletonMap("ALI_PAN", uploader));
-        permits.set(null, Collections.singletonMap("ALI_PAN", new Semaphore(0)));
+        useUploader("ALI_PAN", uploader);
         StreamerConfig config = StreamerConfig.builder().name("test").build();
         status.lockRecordForSubmission(path, "ALI_PAN");
         try {
             upload.invoke(processor, path, "ALI_PAN", Collections.singletonList(raw), config);
             assertEquals("ALI_PAN", status.getCurPlatform(path));
-            uploaders.set(null, Collections.singletonMap("DOU_YIN_WEB", uploader));
+            useUploader("DOU_YIN_WEB", uploader);
             upload.invoke(processor, path, "DOU_YIN_WEB", Collections.singletonList(raw), config);
-            assertFalse(FileStatusModel.loadFromFile(path).isFinishPost("DOU_YIN_WEB"));
-            verifyNoInteractions(messages, uploader);
+            assertFalse(RecordingProgress.loadFromFile(path).isFinishPost("DOU_YIN_WEB"));
+            verifyNoInteractions(messages);
+            verify(uploader, never()).upload(any());
         } finally {
             status.releaseRecordForSubmission(path);
         }
@@ -110,21 +114,21 @@ public class DriverUploadTrafficTest {
         }).when(uploader).preProcess(anyString());
         File video = temp.newFile("P01.mp4");
         Files.write(video.toPath(), new byte[]{1});
-        new FileStatusModel().writeSelfToFile(video.getParent());
-        Semaphore permit = new Semaphore(1);
-        uploaders.set(null, Collections.singletonMap("BILI_WEB", uploader));
-        permits.set(null, Collections.singletonMap("BILI_WEB", permit));
+        new RecordingProgress().writeSelfToFile(video.getParent());
+        Semaphore permit = UploadPlatform.BILI_WEB.getUploadSlots();
+        assertEquals(2, permit.availablePermits());
+        useUploader("BILI_WEB", uploader);
         UploadRequest request = new UploadRequest(video.getParent(), Collections.singletonList(video), null, null, "test");
         try {
-            UploaderFactory.publish("BILI_WEB", request);
+            publicationService.publish("BILI_WEB", request);
             fail("Upload proceeded after cancellation");
-        } catch (StreamerRecordException error) {
-            assertEquals(ErrorEnum.PROCESS_LATER, error.getErrorEnum());
+        } catch (StreamMoveException error) {
+            assertEquals(ErrorCode.PROCESS_LATER, error.getErrorCode());
             assertTrue(Thread.currentThread().isInterrupted());
         } finally { Thread.interrupted(); }
         verify(uploader, never()).upload(any());
-        assertEquals(1, permit.availablePermits());
-        assertTrue(FileStatusModel.loadFromFile(video.getParent()).getFirstPostFailureTimeMap().isEmpty());
+        assertEquals(2, permit.availablePermits());
+        assertTrue(RecordingProgress.loadFromFile(video.getParent()).getFirstPostFailureTimeMap().isEmpty());
     }
 
     @Test public void biliKeepsDeliveredPartOrderEvenWhenFilesWereRewritten() throws Exception {
@@ -153,9 +157,8 @@ public class DriverUploadTrafficTest {
         for (String platform : Arrays.asList("DOU_YIN_WEB", "WECHAT_VIDEO_WEB", "MEI_TUAN_VIDEO", "BILI_WEB", "ALI_PAN")) {
             Uploader uploader = mock(Uploader.class);
             when(uploader.upload(any())).thenReturn(true);
-            uploaders.set(null, Collections.singletonMap(platform, uploader));
-            permits.set(null, Collections.singletonMap(platform, new Semaphore(1)));
-            new FileStatusModel().writeSelfToFile(directory.toString());
+            useUploader(platform, uploader);
+            new RecordingProgress().writeSelfToFile(directory.toString());
             List<File> mixed = Arrays.asList(raw, clip);
             upload.invoke(processor, directory.toString(), platform, mixed, config);
             ArgumentCaptor<UploadRequest> request = ArgumentCaptor.forClass(UploadRequest.class);
@@ -165,25 +168,25 @@ public class DriverUploadTrafficTest {
                 continue;
             }
             assertEquals(clip, request.getValue().singleVideo());
-            new FileStatusModel().writeSelfToFile(directory.toString());
+            new RecordingProgress().writeSelfToFile(directory.toString());
             upload.invoke(processor, directory.toString(), platform, Collections.singletonList(raw), config);
             verify(uploader, times(1)).upload(any());
-            assertTrue(FileStatusModel.loadFromFile(directory.toString()).isFinishPost(platform));
+            assertTrue(RecordingProgress.loadFromFile(directory.toString()).isFinishPost(platform));
         }
     }
 
     @Test public void countsActualPlatformMediaBytesRatherThanTheSameNamedSource() throws Exception {
         File directory = temp.newFolder();
         File source = new File(directory, "P01.mp4"); Files.write(source.toPath(), new byte[]{1});
-        FileStatusModel before = new FileStatusModel();
-        FileStatusModel after = new FileStatusModel();
+        RecordingProgress before = new RecordingProgress();
+        RecordingProgress after = new RecordingProgress();
         after.finishUpload("BILI_WEB", "P01.mp4", "remote-id", 1024 * 1024);
         after.writeSelfToFile(directory.toString());
         StreamerRepoService repository = mock(StreamerRepoService.class);
         Field field = WorkUploadStageProcessor.class.getDeclaredField("streamerRepoService");
         field.setAccessible(true); field.set(processor, repository);
         Method account = WorkUploadStageProcessor.class.getDeclaredMethod("recordUploadedTraffic",
-                String.class, String.class, FileStatusModel.class, List.class);
+                String.class, String.class, RecordingProgress.class, List.class);
         account.setAccessible(true);
         Streamer streamer = new Streamer(); streamer.setName("neutral"); StreamerInfoHolder.addStreamer(streamer);
         try {

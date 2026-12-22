@@ -1,6 +1,5 @@
 package com.sh.schedule;
 
-import com.sh.config.configuration.DriverMode;
 import com.sh.schedule.registry.ProcessWorkerRegister;
 import lombok.extern.slf4j.Slf4j;
 import org.quartz.CronExpression;
@@ -19,7 +18,6 @@ import java.util.ServiceLoader;
  * @date 2023/1/25 9:54
  */
 @Component
-@DriverMode
 @Slf4j
 public class ProcessWorkerRegistryManager implements ApplicationListener<ContextRefreshedEvent> {
     @Resource

@@ -1,99 +1,73 @@
 package com.sh.engine.service;
 
-import com.sh.engine.model.highlight.VideoInterval;
-import com.sh.engine.model.highlight.core.HighlightMaskPlan;
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.file.FileNameUtil;
+import com.google.common.collect.Lists;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
+import com.sh.common.media.MediaCmd;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.FileUtils;
+import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 
-public interface VideoMergeService {
-    int COVER_SECONDS = 1;
+/** Driver 录制分片转封装与 B 站原片合并。 */
+@Component
+@Slf4j
+public class VideoMergeService {
+    private static final long REMUX_TIMEOUT_SECONDS = 2 * 3600L;
 
-    /** 合成预期时长只由保留区间和片头决定，不从合成结果倒推。 */
-    static double highlightDuration(List<VideoInterval> intervals) {
-        return COVER_SECONDS + intervals.stream()
-                .mapToDouble(interval -> interval.getSecondToVideoEnd() - interval.getSecondFromVideoStart()).sum();
+    /** 将不同来源的分片先转为传输流，再合并并重编码音频。 */
+    public boolean concatDiffVideos(List<String> mergedFps, File targetVideo) {
+        List<String> processFps = Lists.newArrayList();
+        try {
+            for (String fp : mergedFps) {
+                File processedFile = genProcessVideo(fp, targetVideo);
+                if (processedFile == null) { return false; }
+                processFps.add(processedFile.getAbsolutePath());
+            }
+            return MediaCmd.concat(processFps, targetVideo, "aac");
+        } finally {
+            for (String fp : processFps) {
+                if (!FileUtil.del(fp)) { log.warn("Cannot remove intermediate media: {}", fp); }
+            }
+        }
     }
 
-    /**
-     * 合并多个视频（视频同帧数，同分辨率）
-     *
-     * @param mergedFps   需要合并的视频列表
-     * @param targetVideo 目标视频文件
-     * @return 合并是否成功
-     */
-    boolean concatWithSameVideo(List<String> mergedFps, File targetVideo);
+    /** 仅在转封装成功后提交目标 MP4，失败时保留原始 TS。 */
+    public boolean ts2Mp4(File fromVideo) {
+        File target = new File(fromVideo.getParent(), FileNameUtil.getPrefix(fromVideo) + ".mp4");
+        File pending = null;
+        try {
+            // 中断或超时不能留下会被下一轮当成已完成录像的 MP4。
+            pending = File.createTempFile("remux-", ".pending", target.getAbsoluteFile().getParentFile());
+            MediaCmd command = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-v", "error",
+                    "-threads", "2", "-i", fromVideo.getAbsolutePath(), "-c", "copy", "-movflags", "faststart",
+                    "-f", "mp4", pending.getAbsolutePath()));
+            command.execute(REMUX_TIMEOUT_SECONDS);
+            if (!command.isNormalExit() || pending.length() == 0) { return false; }
+            Files.move(pending.toPath(), target.toPath());
+            return true;
+        } catch (IOException error) {
+            throw new StreamMoveException(ErrorCode.CMD_EXECUTE_ERROR, "Cannot save remuxed recording", error);
+        } finally {
+            FileUtils.deleteQuietly(pending);
+        }
+    }
 
-    /**
-     * 合并多个视频
-     *
-     * @param mergedFps   需要合并的视频列表
-     * @param targetVideo 目标视频文件
-     * @return 合并是否成功
-     */
-    boolean concatDiffVideos(List<String> mergedFps, File targetVideo);
+    private File genProcessVideo(String filePath, File targetVideo) {
+        File originalFile = new File(filePath);
+        String processFileName = FileNameUtil.getPrefix(originalFile) + "-processd." + FileNameUtil.getSuffix(originalFile);
+        File processedFile = new File(targetVideo.getParent(), processFileName);
 
-
-    /**
-     * 合并视频带封面
-     *
-     * @param intervals   需要合并的区间
-     * @param targetVideo 目标视频文件
-     * @param title       标题
-     * @return 合并是否成功
-     */
-    boolean mergeWithCover(List<VideoInterval> intervals, File targetVideo, String title);
-
-    /**
-     * 合并高光视频、添加封面，并只在高光输出中应用同一组广告蒙层。
-     *
-     * <p>P01、P02 等正常录制分片仅作为只读输入，不应用蒙层也不改写。</p>
-     *
-     * @param intervals   需要合并的高光区间
-     * @param targetVideo 高光目标视频文件
-     * @param title       标题
-     * @param maskPlan    基于源画面归一化坐标的蒙层计划
-     * @return 合并是否成功
-     */
-    boolean mergeHighlightWithCover(List<VideoInterval> intervals,
-                                    File targetVideo,
-                                    String title,
-                                    HighlightMaskPlan maskPlan);
-
-    /**
-     * 合并为竖屏短视频并添加封面。
-     *
-     * <p>游戏画面只裁剪左右两侧，完整保留上下 HUD；随后等比缩放并放入
-     * 1080x1920 竖屏画布。裁剪、渐变和拼接在同一次 FFmpeg 编码中完成。</p>
-     *
-     * @param intervals   需要合并的区间
-     * @param targetVideo 目标视频文件
-     * @param title       标题
-     * @return 合并是否成功
-     */
-    boolean mergeVerticalWithCover(List<VideoInterval> intervals, File targetVideo, String title);
-
-    /**
-     * 合并为竖屏高光短视频，并只在高光输出中、竖版裁剪之前应用广告蒙层。
-     *
-     * <p>P01、P02 等正常录制分片仅作为只读输入，不应用蒙层也不改写。</p>
-     *
-     * @param intervals   需要合并的高光区间
-     * @param targetVideo 高光目标视频文件
-     * @param title       标题
-     * @param maskPlan    基于源画面归一化坐标的蒙层计划
-     * @return 合并是否成功
-     */
-    boolean mergeVerticalHighlightWithCover(List<VideoInterval> intervals,
-                                            File targetVideo,
-                                            String title,
-                                            HighlightMaskPlan maskPlan);
-
-    /**
-     * ts转mp4
-     *
-     * @param fromVideo ts文件
-     * @return 转换是否成功
-     */
-    boolean ts2Mp4(File fromVideo);
+        MediaCmd processCmd = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                "-i", filePath, "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts", processedFile.getAbsolutePath()));
+        processCmd.execute(MediaCmd.MERGE_TIMEOUT_SECONDS);
+        return processCmd.isNormalExit() ? processedFile : null;
+    }
 }

@@ -6,8 +6,8 @@ import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.service.WeComBotNotifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.junit.Rule;
@@ -34,7 +34,7 @@ public class FileCleanWorkerTest {
     @Test
     public void completedDirectoryNeedsNoRedisOrReadableMetadata() throws Exception {
         File directory = temporaryFolder.newFolder("test", "done");
-        FileStatusModel status = new FileStatusModel();
+        RecordingProgress status = new RecordingProgress();
         status.finishPost("BILI_WEB");
         status.finishPost("DOU_YIN_WEB");
         status.writeSelfToFile(directory.toString());
@@ -48,10 +48,10 @@ public class FileCleanWorkerTest {
         File directory = temporaryFolder.newFolder("test", "waiting");
         File raw = new File(directory, "P01.mp4");
         Files.write(raw.toPath(), new byte[]{1});
-        FileStatusModel status = new FileStatusModel();
+        RecordingProgress status = new RecordingProgress();
         status.writeSelfToFile(directory.toString());
         clean(directory, 24);
-        assertTrue(FileStatusModel.loadFromFile(directory.toString()).getFirstPostFailureTimeMap().isEmpty());
+        assertTrue(RecordingProgress.loadFromFile(directory.toString()).getFirstPostFailureTimeMap().isEmpty());
 
         status.failPost("DOU_YIN_WEB", 1L);
         status.writeSelfToFile(directory.toString());
@@ -66,7 +66,7 @@ public class FileCleanWorkerTest {
     @Test
     public void rawRecordingSurvivesUntilOnlyShortVideoPublicationIsPending() throws Exception {
         File directory = temporaryFolder.newFolder("test", "retry");
-        FileStatusModel status = new FileStatusModel();
+        RecordingProgress status = new RecordingProgress();
         status.failPost("BILI_WEB", 1L);
         status.failPost("DOU_YIN_WEB", 1L);
         status.writeSelfToFile(directory.toString());
@@ -116,9 +116,9 @@ public class FileCleanWorkerTest {
                     .uploadPlatforms(Arrays.asList("BILI_WEB", "DOU_YIN_WEB")).build();
             configs.set(null, Collections.singletonMap("test", config));
             Method clean = FileCleanWorker.class.getDeclaredMethod("cleanRecord", File.class,
-                    StatusManager.class, MsgSendService.class, long.class);
+                    StatusManager.class, WeComBotNotifier.class, long.class);
             clean.setAccessible(true);
-            MsgSendService messages = mock(MsgSendService.class);
+            WeComBotNotifier messages = mock(WeComBotNotifier.class);
             clean.invoke(new FileCleanWorker(), new File(directory, "fileStatus.json"), new StatusManager(),
                     messages, 1L + TimeUnit.HOURS.toMillis(hours));
             if (hours > 0 && !directory.exists()) { verify(messages).sendText(contains(directory.toString())); }
@@ -159,7 +159,7 @@ public class FileCleanWorkerTest {
 
     @Test
     public void preservesFirstFailureTimeUntilPlatformSucceeds() {
-        FileStatusModel status = new FileStatusModel();
+        RecordingProgress status = new RecordingProgress();
         status.failPost("DOU_YIN_WEB", 100L);
         status.failPost("DOU_YIN_WEB", 200L);
 
@@ -174,11 +174,11 @@ public class FileCleanWorkerTest {
     @Test
     public void persistsFirstFailureTimeInFileStatus() throws Exception {
         File recordDir = temporaryFolder.newFolder("2026-08-03-10-00-00");
-        FileStatusModel status = new FileStatusModel();
+        RecordingProgress status = new RecordingProgress();
         status.failPost("WECHAT_VIDEO_WEB", 123456L);
         status.writeSelfToFile(recordDir.getAbsolutePath());
 
-        FileStatusModel restored = FileStatusModel.loadFromFile(recordDir.getAbsolutePath());
+        RecordingProgress restored = RecordingProgress.loadFromFile(recordDir.getAbsolutePath());
 
         assertEquals(123456L,
                 restored.getEarliestPostFailureTime(Arrays.asList("WECHAT_VIDEO_WEB")));

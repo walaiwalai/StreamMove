@@ -5,12 +5,12 @@
 //import com.alibaba.fastjson.JSONArray;
 //import com.alibaba.fastjson.JSONObject;
 //import com.google.common.collect.Lists;
-//import com.sh.config.exception.ErrorEnum;
-//import com.sh.config.exception.StreamerRecordException;
+//import com.sh.common.exception.ErrorCode;
+//import com.sh.common.exception.StreamMoveException;
 //import com.sh.config.manager.ConfigFetcher;
 //import com.sh.config.model.config.InitConfig;
 //import com.sh.config.model.config.StreamerConfig;
-//import com.sh.config.utils.OkHttpClientUtil;
+//import com.sh.common.utils.OkHttpClientUtil;
 //import com.sh.engine.constant.StreamChannelTypeEnum;
 //import com.sh.engine.processor.recorder.danmu.DanmakuRecorder;
 //import com.sh.engine.processor.recorder.stream.StreamRecorder;
@@ -44,7 +44,7 @@
 //    public StreamRecorder getStreamRecorder(StreamerConfig streamerConfig) {
 //        InitConfig initConfig = ConfigFetcher.getInitConfig();
 //        if (StringUtils.isBlank(initConfig.getTaobaoCookies()) || !initConfig.getTaobaoCookies().contains("_m_h5_tk")) {
-//            throw new StreamerRecordException(ErrorEnum.ROOM_CHECK_PARAM_ERROR);
+//            throw new StreamMoveException(ErrorCode.ROOM_CHECK_PARAM_ERROR);
 //        }
 //        String streamUrl = getStreamUrl(initConfig.getTaobaoCookies(), streamerConfig.getRoomUrl());
 //        return StringUtils.isBlank(streamUrl) ? null : new StreamUrlStreamRecorder(new Date(), getType().getType(), streamUrl);

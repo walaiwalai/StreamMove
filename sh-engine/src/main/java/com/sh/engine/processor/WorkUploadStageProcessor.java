@@ -4,22 +4,22 @@ import cn.hutool.core.io.FileUtil;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.engine.constant.RecordConstant;
-import com.sh.engine.constant.UploadPlatformEnum;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.constant.RecordingFiles;
+import com.sh.common.constant.UploadPlatform;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
 import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.processor.uploader.Uploader;
-import com.sh.engine.processor.uploader.UploadRequest;
+import com.sh.engine.processor.uploader.RecordingMetadata;
+import com.sh.common.uploader.Uploader;
+import com.sh.common.uploader.UploadRequest;
 import com.sh.config.repo.StreamerRepoService;
-import com.sh.config.configuration.DriverMode;
 import java.io.File;
 import java.util.*;
-import com.sh.engine.processor.uploader.UploaderFactory;
-import com.sh.engine.processor.uploader.UploaderFactory.PublicationResult;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.uploader.PublicationService;
+import com.sh.common.uploader.PublicationService.PublicationResult;
+import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.stereotype.Component;
@@ -32,13 +32,14 @@ import java.util.stream.Collectors;
  * @Date 2023 12 18 23 35
  **/
 @Component
-@DriverMode
 @Slf4j
 public class WorkUploadStageProcessor extends AbstractStageProcessor {
     @Resource
+    private PublicationService publicationService;
+    @Resource
     private StatusManager statusManager;
     @Resource
-    private MsgSendService msgSendService;
+    private WeComBotNotifier weComBotNotifier;
     @Resource
     private StreamerRepoService streamerRepoService;
 
@@ -59,14 +60,14 @@ public class WorkUploadStageProcessor extends AbstractStageProcessor {
 
     /** 上传阶段只消费明确文件及参数，逐平台恢复原发布进度。 */
     private void uploadRecording(String path, String platform, List<File> videos, StreamerConfig config) {
-        Uploader uploader = UploaderFactory.getUploader(platform);
+        Uploader uploader = publicationService.getUploader(platform);
         if (uploader == null || !statusManager.lockRecordForSubmission(path, platform)) { return; }
         PublicationResult result;
         try {
-            FileStatusModel before = FileStatusModel.loadFromFile(path);
+            RecordingProgress before = RecordingProgress.loadFromFile(path);
             if (before == null || before.isFinishPost(platform)) { return; }
-            if (UploadPlatformEnum.isHighlightOnly(platform)) {
-                videos = videos.stream().filter(file -> RecordConstant.HL_VIDEO.equals(file.getName()))
+            if (UploadPlatform.isHighlightOnly(platform)) {
+                videos = videos.stream().filter(file -> RecordingFiles.HL_VIDEO.equals(file.getName()))
                         .collect(Collectors.toList());
                 if (videos.isEmpty()) {
                     // 沿用旧投稿契约，无成片时该平台无需投稿，绝不改投原片。
@@ -77,8 +78,8 @@ public class WorkUploadStageProcessor extends AbstractStageProcessor {
                 }
             }
             try {
-                result = UploaderFactory.publish(platform, new UploadRequest(path, videos,
-                        UploaderFactory.recordingMetadata(platform, config, path), config.getNetDiskFileRenameSuffix(), config.getName()));
+                result = publicationService.publish(platform, new UploadRequest(path, videos,
+                        RecordingMetadata.forPlatform(platform, config, path), config.getNetDiskFileRenameSuffix(), config.getName()));
             } finally {
                 recordUploadedTraffic(path, platform, before, videos);
             }
@@ -87,12 +88,12 @@ public class WorkUploadStageProcessor extends AbstractStageProcessor {
         }
         if (result == PublicationResult.BUSY) { return; }
         log.info("Recording publication finished, platform: {}, path: {}, result: {}", platform, path, result);
-        msgSendService.sendText(path + " 上传" + (result == PublicationResult.SUCCESS ? "成功" : "失败") + ", 类型: " + platform);
+        weComBotNotifier.sendText(path + " 上传" + (result == PublicationResult.SUCCESS ? "成功" : "失败") + ", 类型: " + platform);
     }
 
     /** driver 按本次新增的逐文件成功记录统计流量，包括部分上传成功的情况。 */
-    private void recordUploadedTraffic(String path, String platform, FileStatusModel before, List<File> videos) {
-        FileStatusModel after = FileStatusModel.loadFromFile(path);
+    private void recordUploadedTraffic(String path, String platform, RecordingProgress before, List<File> videos) {
+        RecordingProgress after = RecordingProgress.loadFromFile(path);
         if (after == null) {
             return;
         }

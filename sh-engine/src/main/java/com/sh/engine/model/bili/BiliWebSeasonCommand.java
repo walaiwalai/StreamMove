@@ -3,15 +3,14 @@ package com.sh.engine.model.bili;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.sh.config.configuration.DriverMode;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.model.config.CommonParamKey;
-import com.sh.config.utils.OkHttpClientUtil;
-import com.sh.config.utils.PictureFileUtil;
+import com.sh.common.utils.OkHttpClientUtil;
+import com.sh.common.utils.PictureFileUtil;
 import com.sh.engine.model.StreamerInfoHolder;
-import com.sh.engine.service.OssUploadService;
+import com.sh.common.service.OssUploadService;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.FormBody;
 import okhttp3.MediaType;
@@ -21,13 +20,19 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
+import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Base64;
 
 /**
  * 使用 B站创作中心接口，将已投稿稿件加入主播同名合集。
  */
 @Slf4j
 @Component
-@DriverMode
 public class BiliWebSeasonCommand {
     private static final String MEMBER_URL = "https://member.bilibili.com";
     private static final int PAGE_SIZE = 30;
@@ -49,7 +54,7 @@ public class BiliWebSeasonCommand {
         String streamerName = StreamerInfoHolder.getCurStreamerName();
         String csrf = StringUtils.substringBetween(cookies + ";", "bili_jct=", ";");
         if (StringUtils.isBlank(cookies) || StringUtils.isBlank(csrf)) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Missing Bilibili login Cookie or CSRF token for season request");
         }
 
@@ -57,7 +62,7 @@ public class BiliWebSeasonCommand {
                 .getJSONObject("data");
         if (archive == null || archive.getJSONObject("archive") == null
                 || archive.getJSONArray("videos") == null || archive.getJSONArray("videos").isEmpty()) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Cannot load posted Bilibili archive, aid=" + aid);
         }
 
@@ -65,17 +70,17 @@ public class BiliWebSeasonCommand {
         if (season == null) {
             String coverKey = commonParamCache.get(CommonParamKey.BILI_SEASON_COVER_URL);
             if (StringUtils.isBlank(coverKey)) {
-                throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+                throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                         "Missing common parameter " + CommonParamKey.BILI_SEASON_COVER_URL.getKey()
                                 + " for Bilibili season, streamer=" + streamerName);
             }
-            String imageDataUrl = PictureFileUtil.createTextWithVeilOnImage(
+            String imageDataUrl = createTextWithVeilOnImage(
                     ossUploadService.getImageDataUrl(coverKey), streamerName);
-            String cover = BiliWebWorkPostCommand.uploadCover(imageDataUrl, cookies, ErrorEnum.BILI_SEASON_ERROR);
+            String cover = BiliWebWorkPostCommand.uploadCover(imageDataUrl, cookies, ErrorCode.BILI_SEASON_ERROR);
             createSeason(streamerName, cover, cookies, csrf);
             season = findSeason(streamerName, cookies);
             if (season == null) {
-                throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+                throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                         "Created Bilibili season is missing from season list, streamer=" + streamerName);
             }
         }
@@ -83,13 +88,55 @@ public class BiliWebSeasonCommand {
         JSONObject sections = season.getJSONObject("sections");
         JSONArray sectionList = sections == null ? null : sections.getJSONArray("sections");
         if (sectionList == null || sectionList.isEmpty()) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Bilibili season has no available section, streamer=" + streamerName);
         }
         long sectionId = sectionList.getJSONObject(0).getLongValue("id");
         addMissingEpisodes(aid, archive, sectionId, cookies, csrf);
         log.info("Bilibili archive is in streamer season, streamer: {}, aid: {}, seasonId: {}",
                 streamerName, aid, season.getJSONObject("season").getLongValue("id"));
+    }
+
+    /**
+     * 在图片 data URL 上叠加居中的文字与半透明遮罩，并返回 PNG data URL。
+     *
+     * @param imageDataUrl 原始图片的 Base64 data URL
+     * @param text 要绘制的文字
+     * @return 渲染后的 PNG data URL
+     */
+    private static String createTextWithVeilOnImage(String imageDataUrl, String text) {
+        int base64Marker = imageDataUrl == null ? -1 : imageDataUrl.indexOf(";base64,");
+        if (base64Marker < 0 || !imageDataUrl.startsWith("data:image/")) {
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Invalid image data URL");
+        }
+        byte[] imageBytes;
+        try {
+            imageBytes = Base64.getDecoder().decode(imageDataUrl.substring(base64Marker + 8));
+        } catch (IllegalArgumentException e) {
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Invalid image Base64 content", e);
+        }
+        try (ByteArrayInputStream input = new ByteArrayInputStream(imageBytes);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            BufferedImage source = ImageIO.read(input);
+            if (source == null) {
+                throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Cannot decode image data URL");
+            }
+            BufferedImage image = new BufferedImage(source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_ARGB);
+            Graphics2D background = image.createGraphics();
+            try {
+                background.drawImage(source, 0, 0, null);
+            } finally {
+                background.dispose();
+            }
+            PictureFileUtil.drawTextWithVeil(image, text, Math.max(image.getHeight() / 13, PictureFileUtil.MIN_TITLE_FONT_SIZE),
+                    PictureFileUtil.TitleStyle.ALTERNATING);
+            if (!ImageIO.write(image, "png", output)) {
+                throw new StreamMoveException(ErrorCode.INVALID_PARAM, "PNG image encoder is unavailable");
+            }
+            return "data:image/png;base64," + Base64.getEncoder().encodeToString(output.toByteArray());
+        } catch (IOException e) {
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Failed to render image data URL", e);
+        }
     }
 
     /**
@@ -105,7 +152,7 @@ public class BiliWebSeasonCommand {
                 if (data != null && data.getIntValue("total") == 0) {
                     return null;
                 }
-                throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+                throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                         "Bilibili season list response is missing seasons");
             }
             for (int i = 0; i < seasons.size(); i++) {
@@ -134,7 +181,7 @@ public class BiliWebSeasonCommand {
                 .build();
         JSONObject response = request(MEMBER_URL + "/x2/creative/web/season/add", cookies, body);
         if (response.getLong("data") == null || response.getLongValue("data") <= 0) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Bilibili season creation returned no season ID, streamer=" + streamerName);
         }
         log.info("Created Bilibili streamer season, streamer: {}, seasonId: {}",
@@ -151,7 +198,7 @@ public class BiliWebSeasonCommand {
         if (existing == null) {
             JSONObject section = sectionData == null ? null : sectionData.getJSONObject("section");
             if (section == null || section.getIntValue("epCount") != 0) {
-                throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+                throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                         "Bilibili season section response is missing episodes");
             }
             existing = new JSONArray();
@@ -164,7 +211,7 @@ public class BiliWebSeasonCommand {
             JSONObject video = videos.getJSONObject(i);
             long cid = video.getLongValue("cid");
             if (cid <= 0) {
-                throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+                throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                         "Posted Bilibili archive is missing a video cid, aid=" + aid);
             }
             if (containsEpisode(existing, aid, cid)) {
@@ -213,11 +260,11 @@ public class BiliWebSeasonCommand {
         try {
             response = JSON.parseObject(OkHttpClientUtil.execute(httpRequest));
         } catch (RuntimeException e) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Bilibili season request failed, path=" + httpRequest.url().encodedPath(), e);
         }
         if (response == null || response.getInteger("code") == null || response.getIntValue("code") != 0) {
-            throw new StreamerRecordException(ErrorEnum.BILI_SEASON_ERROR,
+            throw new StreamMoveException(ErrorCode.BILI_SEASON_ERROR,
                     "Bilibili season API returned an error, path=" + httpRequest.url().encodedPath()
                             + ", code=" + (response == null ? "null" : response.getString("code")));
         }

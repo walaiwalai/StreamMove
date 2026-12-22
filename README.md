@@ -54,60 +54,16 @@ cp init/config.properties /home/admin/stream/config/config.properties
 cp init/init.json /home/admin/stream/config/init.json
 ```
 
-填写config.properties：
+每台机器各自维护一份 `/home/admin/stream/config/config.properties`。按 [配置示例](init/config.properties) 填写公共部分和本机角色需要的参数。两端连接同一 Redis 库。
 
-```properties
-# redis配置（根据自身的redis配置调整）
-spring.redis.host=localhost
-spring.redis.port=6379
-spring.redis.password=123456
-spring.redis.database=0
+| 角色 | 配置项 | 专用参数 |
+| --- | --- | --- |
+| Driver | `streammove.mode=driver`，省略时默认启用 | MySQL、`system.env.flag`、直播 API、录制账号和 `init.json` |
+| Task | `streammove.mode=task` | stream-detect、语音识别和模型服务。无需 MySQL 或 `init.json` |
 
-# mysql配置
-spring.datasource.url=jdbc:mysql://localhost/stream_move?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
-spring.datasource.username=root
-spring.datasource.password=123456
+两端各自配置 OpenList 和可选的群机器人。Driver 交付弹幕、Task 使用阿里云语音识别时还需配置 OSS。使用 Whisper 时设置 `asr.provider=whisper` 与 `asr.whisper.url`。
 
-# 独立 stream-detect HTTP 服务
-ocr.server.host=127.0.0.1
-ocr.server.port=5000
-ocr.server.token=xxx
-
-# OpenList 网盘服务
-alist.server.host=alist
-alist.server.username=admin
-alist.server.password=123456
-alist.server.port=5244
-
-# 企业微信的配置
-wecom.corp.id=wwxx
-wecom.agent.id=1000000
-wecom.agent.secret=xx
-wecom.event.token=xx
-wecom.event.encoding-aes-key=xx
-wecom.webhook.secret=xx
-message.receive.secret=xxx
-
-# 系统表示
-system.env.flag=default
-
-```
-
-### 飞书多维表开播监控
-
-该监控使用飞书自建应用的 `app_id` 和 `app_secret` 获取 `tenant_access_token`。在权限管理中开通**应用身份**的 `bitable:app` 多维表读写权限，并在目标多维表的“添加文档应用”中添加该应用、授予可编辑权限；若启用高级权限，还需允许它在“直播记录表”新增记录。仅开通用户身份权限不会授权该令牌。创建两个数据表：
-
-- 主播表：文本字段 `主播名称`、文本或超链接字段 `直播地址`。
-- 直播记录表：文本字段 `主播名称`、日期时间字段 `开始时间` 和 `结束时间`。
-
-在 `/home/admin/stream/config/config.properties` 中添加：
-
-```properties
-feishu.app-id=cli_xxx
-feishu.app-secret=xxx
-```
-
-在现有主播配置中新增一条记录，把 `room_url` 填为多维表链接（例如 `https://xxx.feishu.cn/base/basxxx`，知识库中的多维表也可用 `https://xxx.feishu.cn/wiki/xxx`）。现有 `MainWorker` 和状态机按 `roomCheckCron` 调用飞书表格 RoomChecker；Checker 从链接解析 Base token，按表名 `主播表`、`直播记录表` 查找表 ID，再用 `live.api.server.host` 和 `live.api.server.port` 的 `/stream_info` 接口检查主播表中的每个直播地址。字段名固定为上文所列。第一次检测到开播的时间作为开始时间；此前已开播的主播首次检测到下播后，须连续 5 次检查都未开播才写入记录，结束时间仍采用首次检测到下播的时间。复检期间重新开播会取消下播判定。时间精度受检查间隔影响。待写记录保存在 Redis 中，飞书写入失败后下次检查重试，不生成录像文件。未填写应用凭证时，监控自动跳过，不影响服务启动。
+容器启动时从挂载文件读取部署值，覆盖 `sh-start` 中的公共和角色默认配置。修改挂载文件后重启应用即可生效。修改包内配置或代码需重新构建镜像。
 
 英雄联盟、无畏契约和广告蒙层识别统一使用 FFmpeg 内存 JPEG，不为 OCR
 生成中间截图文件。英雄联盟保留 8 分钟粗锚点和 4 秒最小粒度的递归区间细化，

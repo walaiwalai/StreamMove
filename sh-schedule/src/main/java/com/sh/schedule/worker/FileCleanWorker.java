@@ -7,10 +7,10 @@ import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.engine.constant.RecordConstant;
-import com.sh.engine.constant.UploadPlatformEnum;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.constant.RecordingFiles;
+import com.sh.common.constant.UploadPlatform;
+import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.filefilter.DirectoryFileFilter;
@@ -43,7 +43,7 @@ public class FileCleanWorker extends ProcessWorker {
 
     private void clear() {
         StatusManager statusManager = SpringUtil.getBean(StatusManager.class);
-        MsgSendService messages = SpringUtil.getBean(MsgSendService.class);
+        WeComBotNotifier messages = SpringUtil.getBean(WeComBotNotifier.class);
         long now = System.currentTimeMillis();
         for (File streamer : listRecordDir()) {
             Collection<File> statuses = FileUtils.listFiles(streamer, new NameFileFilter(STATUS_FILE_NAME),
@@ -56,7 +56,7 @@ public class FileCleanWorker extends ProcessWorker {
     }
 
     /** 已完成目录直接按本地进度删除；仅未完成目录需要 Redis 中的保留参数。 */
-    private void cleanRecord(File statusFile, StatusManager statusManager, MsgSendService messages, long now)
+    private void cleanRecord(File statusFile, StatusManager statusManager, WeComBotNotifier messages, long now)
             throws IOException {
         File directory = statusFile.getParentFile();
         String path = directory.getAbsolutePath();
@@ -64,7 +64,7 @@ public class FileCleanWorker extends ProcessWorker {
         if (statusManager.isPathOccupied(path, streamer)) { return; }
         StreamerConfig config = ConfigFetcher.getStreamerInfoByName(streamer);
         if (config == null || config.getUploadPlatforms() == null || config.getUploadPlatforms().isEmpty()) { return; }
-        FileStatusModel status = FileStatusModel.loadFromFile(path);
+        RecordingProgress status = RecordingProgress.loadFromFile(path);
         if (status == null) {
             log.warn("File status unavailable, retain record path: {}", path);
             return;
@@ -85,7 +85,7 @@ public class FileCleanWorker extends ProcessWorker {
         if (age >= threshold.deleteFailedMillis) {
             warnBeforeDeletingFailedDirectory(messages, streamer, path, unfinished, threshold.deleteFailedHours);
             FileUtils.deleteDirectory(directory);
-        } else if (age >= threshold.keepHighlightMillis && unfinished.stream().allMatch(UploadPlatformEnum::isHighlightOnly)) {
+        } else if (age >= threshold.keepHighlightMillis && unfinished.stream().allMatch(UploadPlatform::isHighlightOnly)) {
             keepHighlightAndStatusOnly(directory);
         }
     }
@@ -109,10 +109,10 @@ public class FileCleanWorker extends ProcessWorker {
     }
 
     private static List<String> findUnfinishedPlatforms(List<String> uploadPlatforms,
-                                                        FileStatusModel fileStatusModel) {
+                                                        RecordingProgress recordingProgress) {
         List<String> unfinishedPlatforms = new ArrayList<>();
         for (String platform : uploadPlatforms) {
-            if (!fileStatusModel.isFinishPost(platform)) {
+            if (!recordingProgress.isFinishPost(platform)) {
                 unfinishedPlatforms.add(platform);
             }
         }
@@ -120,7 +120,7 @@ public class FileCleanWorker extends ProcessWorker {
     }
 
     static void keepHighlightAndStatusOnly(File recordDir) throws IOException {
-        File highlight = new File(recordDir, RecordConstant.HL_VIDEO);
+        File highlight = new File(recordDir, RecordingFiles.HL_VIDEO);
         if (!highlight.isFile() || highlight.length() <= 0) {
             return;
         }
@@ -130,11 +130,11 @@ public class FileCleanWorker extends ProcessWorker {
         }
         for (File child : children) {
             String name = child.getName();
-            if (child.isFile() && (RecordConstant.HL_VIDEO.equals(name)
+            if (child.isFile() && (RecordingFiles.HL_VIDEO.equals(name)
                     || STATUS_FILE_NAME.equals(name))) {
                 continue;
             }
-            if (child.isDirectory() && RecordConstant.RECORD_METADATA_DIRECTORY.equals(name)) {
+            if (child.isDirectory() && RecordingFiles.RECORD_METADATA_DIRECTORY.equals(name)) {
                 continue;
             }
             if (child.isDirectory()) {
@@ -163,7 +163,7 @@ public class FileCleanWorker extends ProcessWorker {
         return value <= 0 ? defaultValue : value;
     }
 
-    private static void warnBeforeDeletingFailedDirectory(MsgSendService msgSendService,
+    private static void warnBeforeDeletingFailedDirectory(WeComBotNotifier weComBotNotifier,
                                                            String streamerName,
                                                            String recordPath,
                                                            List<String> unfinishedPlatforms,
@@ -173,7 +173,7 @@ public class FileCleanWorker extends ProcessWorker {
                 + "\n目录: " + recordPath
                 + "\n未完成平台: " + unfinishedPlatforms;
         try {
-            msgSendService.sendText(message);
+            weComBotNotifier.sendText(message);
         } catch (Exception e) {
             // 告警服务故障不能阻止磁盘兜底清理。
             log.error("Failed to send upload-retention deletion warning, path: {}",

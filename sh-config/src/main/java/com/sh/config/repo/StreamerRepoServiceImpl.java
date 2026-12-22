@@ -1,6 +1,5 @@
 package com.sh.config.repo;
 
-import com.sh.config.configuration.DriverMode;
 import com.alibaba.fastjson.JSON;
 import com.google.common.collect.Lists;
 import com.sh.config.mapper.StreamerMapper;
@@ -23,7 +22,6 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@DriverMode
 public class StreamerRepoServiceImpl implements StreamerRepoService {
 
     @Resource

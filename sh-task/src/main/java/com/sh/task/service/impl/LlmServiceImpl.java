@@ -1,0 +1,141 @@
+package com.sh.task.service.impl;
+
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
+import com.sh.task.service.LlmService;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.Content;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.output.FinishReason;
+import dev.langchain4j.model.output.Response;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import javax.annotation.PostConstruct;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+@Service
+@Slf4j
+public class LlmServiceImpl implements LlmService {
+    private static final int CAPACITY_WAIT_SECONDS = 30;
+    private final Semaphore localCapacity = new Semaphore(1);
+
+    @Value("${langchain4j.open-ai.api-key:}")
+    private String apiKey;
+
+    @Value("${langchain4j.open-ai.base-url:}")
+    private String baseUrl;
+
+    @Value("${langchain4j.open-ai.model-name:}")
+    private String modelName;
+
+    private static final String MULTIMODAL_FORMAT = "json_object";
+    private ChatLanguageModel chatModel;
+    private ChatLanguageModel multimodalModel;
+    private static final double MULTIMODAL_TEMPERATURE = 0.0;
+
+    private static final ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(
+            4, 8, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(128),
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+
+    @PostConstruct
+    public void init() {
+        if (StringUtils.isAnyBlank(apiKey, baseUrl, modelName)) {
+            log.info("LLM is not configured");
+            return;
+        }
+        try {
+            OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
+                    .apiKey(apiKey)
+                    .baseUrl(baseUrl)
+                    .modelName(modelName)
+                    .timeout(Duration.ofMinutes(10)).maxRetries(0);
+            this.chatModel = builder.build();
+            this.multimodalModel = builder.responseFormat(MULTIMODAL_FORMAT)
+                    .temperature(MULTIMODAL_TEMPERATURE).build();
+            log.info("LlmService initialized, baseUrl: {}, model: {}", baseUrl, modelName);
+        } catch (RuntimeException e) {
+            log.warn("LLM client initialization failed, errorType: {}", e.getClass().getName());
+        }
+    }
+
+    @Override
+    public boolean isEnabled() { return multimodalModel != null; }
+
+    @Override
+    public <T> T chat(String prompt, Class<T> resultType) {
+        if (chatModel == null) {
+            throw new UnsupportedOperationException("LLM is not available: check langchain4j.open-ai configuration");
+        }
+        String text = generate(chatModel, UserMessage.from(prompt)).content().text();
+        return JSON.parseObject(extractJson(text), resultType);
+    }
+
+    /** 两类请求共享本机并发额度和完整性校验，普通文本也必须保留 SDK 的结束原因。 */
+    private Response<AiMessage> generate(ChatLanguageModel model, UserMessage message) {
+        boolean acquired = false;
+        try {
+            acquired = localCapacity.tryAcquire(CAPACITY_WAIT_SECONDS, TimeUnit.SECONDS);
+            if (!acquired) { throw new IllegalStateException("Local model capacity reached"); }
+            Response<AiMessage> response = model.generate(Collections.singletonList(message));
+            if (response == null || response.finishReason() != FinishReason.STOP || response.content() == null
+                    || response.content().hasToolExecutionRequests() || StringUtils.isBlank(response.content().text())) {
+                throw new IllegalStateException("Model did not return a complete text reply");
+            }
+            return response;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Local model admission interrupted", interrupted);
+        } finally {
+            if (acquired) { localCapacity.release(); }
+        }
+    }
+
+    @Override
+    public JSONObject chat(List<Content> content) throws IOException {
+        if (!isEnabled()) { throw new IOException("LLM is not available: check langchain4j.open-ai configuration"); }
+        if (content == null || content.isEmpty()) { throw new IllegalArgumentException("Missing model input"); }
+        long started = System.nanoTime();
+        Response<AiMessage> response;
+        try {
+            response = generate(multimodalModel, UserMessage.from(content));
+        } catch (RuntimeException error) {
+            throw new IOException("OpenAI-compatible model request failed", error);
+        }
+        JSONObject result = new JSONObject(true);
+        result.put("transport", "openai-compatible-http");
+        result.put("requestId", UUID.randomUUID().toString());
+        // SDK 0.35 的 Response 不暴露服务端模型名，不能把配置值当作实际响应模型。
+        result.put("requestedModel", modelName);
+        result.put("responseFormat", MULTIMODAL_FORMAT);
+        result.put("finishReason", response.finishReason().name());
+        result.put("finalResponse", response.content().text());
+        result.put("seconds", (System.nanoTime() - started) / 1_000_000_000.0);
+        return result;
+    }
+
+    @Override
+    public <T> CompletableFuture<T> chatAsync(String prompt, Class<T> resultType) {
+        return CompletableFuture.supplyAsync(() -> chat(prompt, resultType), EXECUTOR);
+    }
+
+    private String extractJson(String content) {
+        int start = content.indexOf('{');
+        int end = content.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return content.substring(start, end + 1);
+        }
+        return content;
+    }
+}

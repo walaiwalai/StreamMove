@@ -77,7 +77,7 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <div class="steps"><div class="node">首次失败<small>保留原片，继续重试</small></div><i>→</i><div class="node d">到精简阈值<small>示例 6 小时，保留重试所需文件</small></div><i>→</i><div class="node t">到删除阈值<small>示例 24 小时，告警后回收</small></div></div>
 <p class="note">两处时间沿用当前环境通用参数。原片仍被需要、成片不存在或为空时禁止精简。已有成片、进度及恢复元数据必须保留到最终回收。失败参数读取故障只影响依赖这些参数的场次。</p>
 <h3>实现边界</h3>
-<p>在现有录制侧读取主播配置，复用 <code>FileStatusModel</code> 的平台完成与首次失败记录。上传与清理用同一个未完成平台计算方法。把仅支持成片的平台判断留在发布侧，通用清理器不导入平台枚举，不推断哪个视频是成片。</p>
+<p>在现有录制侧读取主播配置，复用 <code>RecordingProgress</code> 的平台完成与首次失败记录。上传与清理用同一个未完成平台计算方法。把仅支持成片的平台判断留在发布侧，通用清理器不导入平台枚举，不推断哪个视频是成片。</p>
 </section>
 <section id="task">
 <span class="k">03　/　整场素材交付</span><h2>加工可以跳过，原片照常投稿</h2>
@@ -117,7 +117,7 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <div class="node shared">独立注册 FileCleanWorkerRegister · 读取本机 init.json 中的 fileCleanCron</div>
 <h3>按依赖顺序改动</h3>
 <ol>
-<li><b>先拆职责。</b>在 <code>sh-engine</code> 定义一个最小的清理输入接口，按场次列举和在占用后生成当轮计划。录制侧和 <code>TaskLocalFiles</code> 分别提供已有事实，Spring 按运行环境只装配对应来源。来源不执行场次删除，清理器不反查来源类型。计划未到期则保留，不落盘。</li>
+<li><b>先拆职责。</b>在 <code>sh-engine</code> 定义一个最小的清理输入接口，按场次列举和在占用后生成当轮计划。录制侧和 <code>RecordingTaskStorage</code> 分别提供已有事实，Spring 按运行环境只装配对应来源。来源不执行场次删除，清理器不反查来源类型。计划未到期则保留，不落盘。</li>
 <li><b>复用调度。</b>保留 <code>ProcessWorkerRegistryManager</code> 的 driver 限制。将文件清理从 driver 专属 SPI 列表移出，单独注册给两端。复用项目手工创建的 <code>StreamerRecordProcessScheduler</code> 与内存 Quartz，保持 task 对数据库和 Spring Quartz 自动配置的排除。复用本地初始化配置读取，避免为读取 Cron 启动 <code>ConfigFetcher</code>。</li>
 <li><b>切换唯一删除入口。</b>移除下载轮询中对新场次的删除。task 仅由本地完成记录提供可释放场次，清理不依赖远程 Redis 请求全量读取。保留对仍在下载的暂存文件的原有保护。缺失或非法 Cron 必须明确报错，不能无声停清或回退到每十秒扫描。</li>
 <li><b>旧数据。</b>先停止旧版新增交付，排空旧待办、补传请求和两类回执，确认旧硬链接与 OSS 版本的回收安排，再切换两端。旧 driver 目录按原配置和进度判断。旧任务由旧版本处理完毕，新版本不兼容旧协议。先在隔离副本比对待删清单，再替换运行版本。</li>
@@ -144,8 +144,8 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <details><summary>核对实现位置</summary>
 <ul>
 <li><a href="../sh-schedule/src/main/java/com/sh/schedule/worker/FileCleanWorker.java">FileCleanWorker</a> 与 <a href="../sh-engine/src/main/java/com/sh/engine/processor/WorkUploadStageProcessor.java">WorkUploadStageProcessor</a> 读取普通投稿目标。</li>
-<li><a href="../sh-config/src/main/java/com/sh/config/model/storage/FileStatusModel.java">FileStatusModel</a> 保存投稿进度，<a href="../sh-config/src/main/java/com/sh/config/manager/StatusManager.java">StatusManager</a> 管理目录占用。</li>
-<li><a href="../sh-engine/src/main/java/com/sh/engine/task/highlight/HighlightTaskLifecycle.java">HighlightTaskLifecycle</a> 与 <a href="../sh-engine/src/main/java/com/sh/engine/task/highlight/TaskLocalFiles.java">TaskLocalFiles</a> 负责下载、本地调度和当前清理。</li>
+<li><a href="../sh-common/src/main/java/com/sh/common/model/storage/RecordingProgress.java">RecordingProgress</a> 保存投稿进度，<a href="../sh-config/src/main/java/com/sh/config/manager/StatusManager.java">StatusManager</a> 管理目录占用。</li>
+<li><a href="../sh-task/src/main/java/com/sh/task/worker/RecordingTaskScheduler.java">RecordingTaskScheduler</a> 与 <a href="../sh-task/src/main/java/com/sh/task/worker/RecordingTaskStorage.java">RecordingTaskStorage</a> 负责下载、本地调度和当前清理。</li>
 <li><a href="../sh-schedule/src/main/java/com/sh/schedule/ProcessWorkerRegistryManager.java">ProcessWorkerRegistryManager</a>、<a href="../sh-schedule/src/main/java/com/sh/schedule/StreamerRecordProcessScheduler.java">StreamerRecordProcessScheduler</a> 和 <a href="../sh-schedule/src/main/resources/META-INF/services/com.sh.schedule.registry.ProcessWorkerRegister">SPI 注册清单</a> 决定哪些任务启动。</li>
 </ul></details>
 </section>

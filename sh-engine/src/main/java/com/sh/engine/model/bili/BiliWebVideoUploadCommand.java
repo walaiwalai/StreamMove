@@ -5,15 +5,17 @@ import cn.hutool.core.util.URLUtil;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
-import com.sh.config.utils.ExecutorPoolUtil;
-import com.sh.config.utils.OkHttpClientUtil;
-import com.sh.config.utils.VideoFileUtil;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import com.sh.common.utils.OkHttpClientUtil;
+import com.sh.common.utils.VideoFileUtil;
 import com.sh.engine.constant.RecordConstant;
-import com.sh.engine.model.video.RemoteSeverVideo;
+import com.sh.common.uploader.UploadedVideo;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.HttpUrl;
+import com.sh.common.delivery.UposUrl;
 import okhttp3.MediaType;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -31,6 +33,10 @@ import java.util.concurrent.TimeoutException;
  */
 @Slf4j
 public class BiliWebVideoUploadCommand {
+    private static final int UPLOAD_THREADS = Runtime.getRuntime().availableProcessors() * 2;
+    private static final ThreadPoolExecutor UPLOAD_POOL = new ThreadPoolExecutor(
+            UPLOAD_THREADS, UPLOAD_THREADS, 600, TimeUnit.SECONDS, new ArrayBlockingQueue<>(40960),
+            new ThreadFactoryBuilder().setNameFormat("upload-thread-%d").build(), new ThreadPoolExecutor.CallerRunsPolicy());
     private static final int CHUNK_WAIT_MINUTES = 10;
     public static final int CHUNK_RETRY = 3;
     public static final int CHUNK_RETRY_DELAY = 500;
@@ -58,27 +64,17 @@ public class BiliWebVideoUploadCommand {
         if (biliWebPreUploadParams != null && Integer.valueOf(1).equals(biliWebPreUploadParams.getOk())) {
             String upUrl = "https:" + biliWebPreUploadParams.getEndpoint()
                     + biliWebPreUploadParams.getUposUri().split("upos:/")[1];
-            validateUploadUrl(upUrl);
+            UposUrl.validate(upUrl);
             if (biliWebPreUploadParams.getChunkSize() == null || biliWebPreUploadParams.getChunkSize() <= 0
                     || biliWebPreUploadParams.getAuth() == null || biliWebPreUploadParams.getAuth().trim().isEmpty()) {
-                throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR);
+                throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR);
             }
             biliWebPreUploadParams.setUploadUrl(upUrl);
             String upId = fetchUploadId();
-            if (upId == null || upId.trim().isEmpty()) { throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR); }
+            if (upId == null || upId.trim().isEmpty()) { throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR); }
             biliWebPreUploadParams.setUploadId(upId);
         } else {
-            throw new StreamerRecordException(ErrorEnum.PRE_UPLOAD_ERROR);
-        }
-    }
-
-    /** 只允许平台分配的 HTTPS 对象地址，避免授权被带往外域。 */
-    public static void validateUploadUrl(String address) {
-        HttpUrl url = HttpUrl.parse(address == null ? "" : address);
-        if (url == null || !url.isHttps() || url.port() != 443 || !url.host().matches("upos-[a-z0-9-]+\\.bilivideo\\.com")
-                || !url.username().isEmpty() || !url.password().isEmpty() || url.query() != null || url.fragment() != null
-                || url.encodedPath().equals("/")) {
-            throw new IllegalArgumentException("Invalid Bilibili upload address");
+            throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR);
         }
     }
 
@@ -96,7 +92,7 @@ public class BiliWebVideoUploadCommand {
      * 获取上传视频
      * @return 上传的视频
      */
-    public RemoteSeverVideo upload() throws InterruptedException {
+    public UploadedVideo upload() throws InterruptedException {
         long fileSize = FileUtil.size(videoFile);
         String videoName = videoFile.getName();
         int chunkSize = biliWebPreUploadParams.getChunkSize();
@@ -120,7 +116,7 @@ public class BiliWebVideoUploadCommand {
                                 .replace("{end}", String.valueOf(curChunkEnd))
                                 .replace("{total}", String.valueOf(fileSize));
                         return uploadChunk(chunkUploadUrl, finalI, partCount, (int) curChunkSize, curChunkStart);
-                    }, ExecutorPoolUtil.getUploadPool());
+                    }, UPLOAD_POOL);
             futures.add(future);
         }
 
@@ -133,7 +129,7 @@ public class BiliWebVideoUploadCommand {
         if (!finishChunks(finishUrl, completedPartNumbers)) { return null; }
         String uposUri = biliWebPreUploadParams.getUposUri();
         String name = uposUri.substring(uposUri.lastIndexOf('/') + 1);
-        return new RemoteSeverVideo(name.replaceFirst("\\.mp4$", ""), videoFile.getAbsolutePath());
+        return new UploadedVideo(name.replaceFirst("\\.mp4$", ""), videoFile.getAbsolutePath());
     }
 
     /** 所有分片成功后才能合片，异常或中断时取消未开始的分片。 */
@@ -147,7 +143,7 @@ public class BiliWebVideoUploadCommand {
                 Thread.currentThread().interrupt();
                 throw error;
             } catch (ExecutionException | TimeoutException error) {
-                throw new StreamerRecordException(ErrorEnum.UPLOAD_CHUNK_ERROR, "Bilibili chunk failed", error);
+                throw new StreamMoveException(ErrorCode.UPLOAD_CHUNK_ERROR, "Bilibili chunk failed", error);
             } finally {
                 if (completedPartNumbers.size() != index + 1) {
                     futures.forEach(part -> part.cancel(true));

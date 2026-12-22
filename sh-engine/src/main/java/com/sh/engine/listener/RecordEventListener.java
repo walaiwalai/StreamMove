@@ -1,13 +1,12 @@
 package com.sh.engine.listener;
 
-import com.sh.config.configuration.DriverMode;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.engine.event.StreamRecordEndEvent;
 import com.sh.engine.event.StreamRecordStartEvent;
 import com.sh.engine.processor.recorder.danmu.DanmakuRecorder;
 import com.sh.engine.processor.recorder.danmu.OrdinaryroadDamakuRecorder;
-import com.sh.engine.service.OssUploadService;
+import com.sh.common.service.OssUploadService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.BooleanUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,7 +24,6 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Component
-@DriverMode
 public class RecordEventListener {
     private static final String DANMAKU_OSS_PREFIX = "danmaku";
 

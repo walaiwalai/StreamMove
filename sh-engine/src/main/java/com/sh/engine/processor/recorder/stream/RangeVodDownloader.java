@@ -1,8 +1,8 @@
 package com.sh.engine.processor.recorder.stream;
 
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
-import com.sh.config.utils.DiskSpaceGuard;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
+import com.sh.common.utils.DiskSpaceGuard;
 import com.sh.engine.constant.RecordConstant;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.ConnectionPool;
@@ -70,10 +70,10 @@ public class RangeVodDownloader {
      */
     public File download(String sourceUrl, File workDirectory) {
         if (sourceUrl == null || sourceUrl.trim().isEmpty()) {
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Range VOD source URL is empty");
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Range VOD source URL is empty");
         }
         if (workDirectory == null) {
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM, "Range VOD work directory is null");
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM, "Range VOD work directory is null");
         }
 
         try {
@@ -89,10 +89,10 @@ public class RangeVodDownloader {
                     metadata.totalLength, totalChunks);
             return workspace.getSourceFile().toFile();
         } catch (IllegalArgumentException e) {
-            throw new StreamerRecordException(ErrorEnum.INVALID_PARAM,
+            throw new StreamMoveException(ErrorCode.INVALID_PARAM,
                     "Range VOD source URL is invalid", e);
         } catch (IOException e) {
-            throw new StreamerRecordException(ErrorEnum.RECORD_ERROR,
+            throw new StreamMoveException(ErrorCode.RECORD_ERROR,
                     "Range VOD download failed, workDirectory: " + workDirectory.getAbsolutePath(), e);
         }
     }
@@ -107,7 +107,7 @@ public class RangeVodDownloader {
         try {
             RangeVodDownloadWorkspace.cleanup(workDirectory.toPath());
         } catch (IOException e) {
-            throw new StreamerRecordException(ErrorEnum.RECORD_ERROR,
+            throw new StreamMoveException(ErrorCode.RECORD_ERROR,
                     "Range VOD workspace cleanup failed: " + workDirectory.getAbsolutePath(), e);
         }
     }

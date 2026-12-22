@@ -1,6 +1,5 @@
 package com.sh.engine.processor;
 
-import com.sh.config.configuration.DriverMode;
 import com.google.common.collect.Maps;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.manager.ConfigFetcher;
@@ -25,7 +24,6 @@ import java.util.Map;
  * @Date 2023 12 18 23 29
  **/
 @Component
-@DriverMode
 @Slf4j
 public class RoomCheckStageProcessor extends AbstractStageProcessor {
     @Resource

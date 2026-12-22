@@ -1,7 +1,8 @@
 package com.sh.engine.model.ffmpeg;
 
+import com.sh.common.media.AbstractCmd;
 import cn.hutool.extra.spring.SpringUtil;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.engine.constant.StreamChannelTypeEnum;
@@ -50,7 +51,7 @@ public class StreamLinkCheckCmd extends AbstractCmd {
     public void execute(long timeoutSeconds) {
         try {
             super.execute(timeoutSeconds);
-        } catch (StreamerRecordException recordException) {
+        } catch (StreamMoveException recordException) {
             if (getExitCode() == 1) {
                 // 直播流没有开播，正常退出
                 return;

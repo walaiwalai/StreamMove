@@ -1,14 +1,11 @@
 package com.sh.config.manager;
 
-import com.sh.config.configuration.DriverMode;
 import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.TypeReference;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.sh.config.model.config.InitConfig;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.repo.StreamerRepoService;
-import com.sh.config.utils.FileStoreUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,7 +14,9 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,7 +29,6 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
-@DriverMode
 public class ConfigFetcher {
     @Resource
     private Environment environment;
@@ -96,8 +94,12 @@ public class ConfigFetcher {
 
 
     private static InitConfig loadInitConfig() {
-        return FileStoreUtil.loadFromFile(new File(initConfigPath), new TypeReference<InitConfig>() {
-        });
+        try {
+            return JSON.parseObject(Files.readAllBytes(Paths.get(initConfigPath)), InitConfig.class);
+        } catch (IOException error) {
+            log.error("Cannot load initial configuration, path: {}", initConfigPath, error);
+            return null;
+        }
     }
 
     private Map<String, StreamerConfig> loadStreamConfig(String env) {

@@ -1,10 +1,9 @@
 package com.sh.engine.manager;
 
-import com.sh.config.configuration.DriverMode;
 import com.google.common.collect.Lists;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
@@ -35,7 +34,6 @@ import java.util.stream.Collectors;
  * @Date 2023 12 18 23 08
  **/
 @Component
-@DriverMode
 @Slf4j
 public class RecordStateMachine {
     @Value("${sh.video-save.path}")
@@ -108,8 +106,8 @@ public class RecordStateMachine {
             AbstractStageProcessor processor = processorMap.get(context.getState());
             try {
                 processor.process(context);
-            } catch (StreamerRecordException recordException) {
-                if (Objects.equals(ErrorEnum.FORCE_TO_PROCESS.getErrorCode(), recordException.getErrorEnum().getErrorCode())) {
+            } catch (StreamMoveException recordException) {
+                if (recordException.getErrorCode() == ErrorCode.FORCE_TO_PROCESS) {
                     context.setState(RecordTaskStateEnum.STREAM_RECORD_FINISH);
                 } else {
                     log.info("record error, state: {}", processor.getStage().getCode(), recordException);

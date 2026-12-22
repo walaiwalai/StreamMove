@@ -1,5 +1,8 @@
 package com.sh.engine.constant;
 
+import com.sh.common.delivery.HighlightGame;
+import com.sh.common.delivery.RecordingJob;
+
 import com.google.common.collect.Lists;
 import com.sh.config.model.config.StreamerConfig;
 import org.apache.commons.collections4.CollectionUtils;
@@ -18,14 +21,14 @@ import java.util.stream.Collectors;
 public enum ProcessPluginEnum {
     TS_2_MP4_TRANSFER("TS_2_MP4_TRANSFER", "ts文件转成MP4", true, 4),
     VIDEO_META_DETECT("VIDEO_META_DETECT", "视频元数据检测", true, 5),
-    DAMAKU_MERGE("DAMAKU_MERGE", "弹幕合成", false, 6),
+    DAMAKU_MERGE(RecordingJob.DANMAKU_PLUGIN, "弹幕合成", false, 6),
     /**
      * type 保留旧值以兼容已有主播配置，当前只对应通用框架实现。
      */
-    LOL_HL_VOD_CUT("LOL_HL_VOD_CUT_V2", "英雄联盟高光剪辑", false, 9),
-    VALORANT_HL_VOD_CUT("VALORANT_HL_VOD_CUT", "无畏契约高光剪辑", false, 10),
+    LOL_HL_VOD_CUT(HighlightGame.LOL.getPlugin(), "英雄联盟高光剪辑", false, 9),
+    VALORANT_HL_VOD_CUT(HighlightGame.VALORANT.getPlugin(), "无畏契约高光剪辑", false, 10),
 
-    DELTA_HL_VOD_CUT("DELTA_HL_VOD_CUT", "三角洲行动高光剪辑", false, 11),
+    DELTA_HL_VOD_CUT(HighlightGame.DELTA.getPlugin(), "三角洲行动高光剪辑", false, 11),
 
     THUMBNAIL_GEN("THUMBNAIL_GEN", "视频封面生成", false, 15),
     ;
@@ -88,7 +91,7 @@ public enum ProcessPluginEnum {
             }
         }
 
-        // 同一场只交付一次。游戏任务同时携带弹幕合成要求。
+        // 同一场只交付一次。配置精彩剪辑时，整场录像任务同时携带弹幕合成要求。
         if (Arrays.stream(HighlightGame.values()).anyMatch(game -> plugins != null && plugins.contains(game.getPlugin()))) {
             allPlugins.removeIf(plugin -> plugin == DAMAKU_MERGE);
         }

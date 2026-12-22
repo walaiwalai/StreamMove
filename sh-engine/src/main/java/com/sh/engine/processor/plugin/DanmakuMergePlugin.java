@@ -1,16 +1,14 @@
 package com.sh.engine.processor.plugin;
 
-import com.sh.config.configuration.DriverMode;
 import com.sh.engine.constant.ProcessPluginEnum;
-import com.sh.engine.processor.plugin.highlight.DriverHighlightDelivery;
+import com.sh.engine.delivery.DriverRecordingDelivery;
 import org.springframework.stereotype.Component;
 import javax.annotation.Resource;
 
 /** 仅配置弹幕合成时也交付整场，Driver 始终保留干净原片。 */
 @Component
-@DriverMode
 public class DanmakuMergePlugin implements VideoProcessPlugin {
-    @Resource private DriverHighlightDelivery delivery;
+    @Resource private DriverRecordingDelivery delivery;
 
     @Override
     public String getPluginName() { return ProcessPluginEnum.DAMAKU_MERGE.getType(); }

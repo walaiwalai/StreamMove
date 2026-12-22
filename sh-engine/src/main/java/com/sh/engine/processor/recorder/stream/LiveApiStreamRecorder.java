@@ -6,7 +6,7 @@ import com.google.common.collect.Maps;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
 import com.sh.config.utils.EnvUtil;
-import com.sh.config.utils.OkHttpClientUtil;
+import com.sh.common.utils.OkHttpClientUtil;
 import com.sh.engine.constant.RecordConstant;
 import com.sh.engine.model.RecordCmdBuilder;
 import com.sh.engine.model.StreamerInfoHolder;

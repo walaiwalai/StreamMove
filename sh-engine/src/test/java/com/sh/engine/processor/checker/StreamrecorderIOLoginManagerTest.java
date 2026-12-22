@@ -1,7 +1,7 @@
 package com.sh.engine.processor.checker;
 
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.model.config.StreamerConfig;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
@@ -92,8 +92,8 @@ public class StreamrecorderIOLoginManagerTest {
         try {
             checker.getStreamRecorder(room);
             fail("Expected timeout");
-        } catch (StreamerRecordException e) {
-            assertEquals(ErrorEnum.HTTP_REQUEST_ERROR, e.getErrorEnum());
+        } catch (StreamMoveException e) {
+            assertEquals(ErrorCode.HTTP_REQUEST_ERROR, e.getErrorCode());
             assertSame(timeout, e.getCause());
         }
         assertArrayEquals(ORIGINAL.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(cookies));
@@ -134,11 +134,11 @@ public class StreamrecorderIOLoginManagerTest {
 
     @Test
     public void failedRefreshBlocksEmptyRetriesAndAllowsLoginAfterCooldown() throws Exception {
-        doThrow(new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Login timed out"))
+        doThrow(new StreamMoveException(ErrorCode.HTTP_REQUEST_ERROR, "Login timed out"))
                 .when(manager).doLogin();
         runConcurrentChecks(true);
         assertFalse(Files.exists(cookies));
-        assertEquals(ErrorEnum.PROCESS_LATER, expectFailure().getErrorEnum());
+        assertEquals(ErrorCode.PROCESS_LATER, expectFailure().getErrorCode());
         verify(manager).doLogin();
         assertEquals(ROOMS, requests.get());
 
@@ -169,7 +169,7 @@ public class StreamrecorderIOLoginManagerTest {
         assertTrue(retryAt >= before + TimeUnit.MINUTES.toMillis(1));
         assertTrue(retryAt <= System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(1));
         assertTrue(manager.getCookieJar().getCookiesByDomain(DOMAIN).isEmpty());
-        assertEquals(ErrorEnum.PROCESS_LATER, expectFailure().getErrorEnum());
+        assertEquals(ErrorCode.PROCESS_LATER, expectFailure().getErrorCode());
         verify(manager).doLogin();
         assertEquals(0, requests.get());
     }
@@ -191,8 +191,8 @@ public class StreamrecorderIOLoginManagerTest {
         Files.delete(cookies);
         doNothing().when(manager).doLogin();
         intercept(chain -> { throw new AssertionError("Request without cookies"); });
-        assertEquals(ErrorEnum.HTTP_REQUEST_ERROR, expectFailure().getErrorEnum());
-        assertEquals(ErrorEnum.PROCESS_LATER, expectFailure().getErrorEnum());
+        assertEquals(ErrorCode.HTTP_REQUEST_ERROR, expectFailure().getErrorCode());
+        assertEquals(ErrorCode.PROCESS_LATER, expectFailure().getErrorCode());
         verify(manager).doLogin();
         assertEquals(0, requests.get());
     }
@@ -237,12 +237,12 @@ public class StreamrecorderIOLoginManagerTest {
         try {
             throw new AssertionError("Unexpected result " + future.get(5, TimeUnit.SECONDS));
         } catch (ExecutionException e) {
-            assertTrue(e.getCause() instanceof StreamerRecordException);
-            ErrorEnum error = ((StreamerRecordException) e.getCause()).getErrorEnum();
-            if (error == ErrorEnum.HTTP_REQUEST_ERROR) {
+            assertTrue(e.getCause() instanceof StreamMoveException);
+            ErrorCode error = ((StreamMoveException) e.getCause()).getErrorCode();
+            if (error == ErrorCode.HTTP_REQUEST_ERROR) {
                 return 1;
             }
-            assertEquals(ErrorEnum.PROCESS_LATER, error);
+            assertEquals(ErrorCode.PROCESS_LATER, error);
             return 0;
         }
     }
@@ -256,10 +256,10 @@ public class StreamrecorderIOLoginManagerTest {
         }
     }
 
-    private StreamerRecordException expectFailure() {
+    private StreamMoveException expectFailure() {
         try {
             throw new AssertionError("Unexpected result " + manager.executeWithCookies(REQUEST));
-        } catch (StreamerRecordException e) {
+        } catch (StreamMoveException e) {
             return e;
         }
     }

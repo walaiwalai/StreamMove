@@ -1,17 +1,16 @@
 package com.sh.engine.processor;
 
-import com.sh.config.configuration.DriverMode;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.CommonParamKey;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
+import com.sh.common.model.storage.RecordingProgress;
 import com.sh.config.repo.StreamerRepoService;
-import com.sh.config.utils.DiskSpaceGuard;
-import com.sh.config.utils.ExecutorPoolUtil;
+import com.sh.common.utils.DiskSpaceGuard;
+import com.sh.common.utils.ExecutorPoolUtil;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.constant.StreamChannelTypeEnum;
@@ -21,7 +20,7 @@ import com.sh.engine.manager.CacheBizManager;
 import com.sh.engine.model.RecordContext;
 import com.sh.engine.model.StreamerInfoHolder;
 import com.sh.engine.processor.recorder.stream.StreamRecorder;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -46,7 +45,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @Date 2023 12 18 23 33
  **/
 @Component
-@DriverMode
 @Slf4j
 public class StreamRecordStageProcessor extends AbstractStageProcessor {
     @Value("${sh.video-save.path}")
@@ -54,8 +52,8 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
 
     @Autowired
     private StatusManager statusManager;
-    @Autowired
-    private MsgSendService msgSendService;
+    @Resource
+    private WeComBotNotifier weComBotNotifier;
     @Autowired
     private StreamerRepoService streamerRepoService;
     @Autowired
@@ -68,21 +66,7 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
     private CommonParamCache commonParamCache;
 
     @Override
-    public void process(RecordContext context) {
-        super.process(context);
-        if (context.getChannelEnum() == StreamChannelTypeEnum.FEISHU_BITABLE_MONITOR) {
-            context.setState(RecordTaskStateEnum.END);
-        }
-    }
-
-    @Override
     public void processInternal(RecordContext context) {
-        if (context.getChannelEnum() == StreamChannelTypeEnum.FEISHU_BITABLE_MONITOR) {
-            if (context.getStreamRecorder() != null) {
-                context.getStreamRecorder().start(null);
-            }
-            return;
-        }
         String name = StreamerInfoHolder.getCurStreamerName();
         StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(name);
         // 是否已经结束录制
@@ -142,7 +126,7 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
         try {
             DiskSpaceGuard.start(directory, 0);
         } catch (IOException error) {
-            throw new StreamerRecordException(ErrorEnum.RECORD_ERROR, "Insufficient recording disk space", error);
+            throw new StreamMoveException(ErrorCode.RECORD_ERROR, "Insufficient recording disk space", error);
         }
         Thread recordingThread = Thread.currentThread();
         AtomicBoolean active = new AtomicBoolean(true);
@@ -160,7 +144,7 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
         try {
             recorder.start(savePath);
             if (recordingThread.isInterrupted()) {
-                throw new StreamerRecordException(ErrorEnum.RECORD_ERROR, "Recording interrupted by disk protection",
+                throw new StreamMoveException(ErrorCode.RECORD_ERROR, "Recording interrupted by disk protection",
                         new InterruptedException("Recording cancelled"));
             }
         } finally {
@@ -177,9 +161,9 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
         }
 
         // 2.写fileStatus.json
-        FileStatusModel fileStatusModel = new FileStatusModel();
-        fileStatusModel.setStreamTitle(streamRecorder.getExtraValue("streamTitle"));
-        fileStatusModel.writeSelfToFile(recordPath);
+        RecordingProgress recordingProgress = new RecordingProgress();
+        recordingProgress.setStreamTitle(streamRecorder.getExtraValue("streamTitle"));
+        recordingProgress.writeSelfToFile(recordPath);
 
         // 3.将录像文件加到threadLocal
         StreamerInfoHolder.addRecordPath(recordPath);
@@ -189,7 +173,7 @@ public class StreamRecordStageProcessor extends AbstractStageProcessor {
         String msg = BooleanUtils.isTrue(streamerConfig.isRecordWhenOnline()) ?
                 "主播" + streamerName + "开播了，即将开始录制.." + "存储位置：" + recordPath :
                 "主播" + streamerName + "有新的视频上传，即将开始录制.." + "存储位置：" + recordPath;
-        msgSendService.sendText(msg);
+        weComBotNotifier.sendText(msg);
     }
 
     private void recordPostProcess(StreamRecorder streamRecorder, StreamerConfig streamerConfig) {

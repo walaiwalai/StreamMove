@@ -1,17 +1,17 @@
 package com.sh.engine.processor;
 
-import com.sh.config.configuration.DriverMode;
 import cn.hutool.core.io.FileUtil;
 import com.alibaba.fastjson.JSONException;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.manager.StatusManager;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.config.utils.VideoFileUtil;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.utils.VideoFileUtil;
+import com.sh.engine.util.RecordingDirectory;
 import com.sh.engine.constant.ProcessPluginEnum;
-import com.sh.engine.constant.RecordConstant;
+import com.sh.common.constant.RecordingFiles;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
 import com.sh.engine.model.RecordContext;
@@ -38,7 +38,6 @@ import java.util.stream.Collectors;
  * 按插件顺序完成录像处理，交付本轮可上传媒体。
  **/
 @Component
-@DriverMode
 @Slf4j
 public class WorkProcessStageProcessor extends AbstractStageProcessor {
     @Resource
@@ -62,13 +61,13 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
     public void processInternal(RecordContext context) {
         context.getProcessedRecordFiles().clear();
         StreamerConfig config = ConfigFetcher.getStreamerInfoByName(StreamerInfoHolder.getCurStreamerName());
-        StreamerRecordException deferred = null;
+        StreamMoveException deferred = null;
         for (String path : StreamerInfoHolder.getCurRecordPaths()) {
             try {
                 List<File> files = processRecording(path, config);
                 if (!files.isEmpty()) { context.getProcessedRecordFiles().put(path, files); }
-            } catch (StreamerRecordException error) {
-                if (error.getErrorEnum() != ErrorEnum.PROCESS_LATER || Thread.currentThread().isInterrupted()) { throw error; }
+            } catch (StreamMoveException error) {
+                if (error.getErrorCode() != ErrorCode.PROCESS_LATER || Thread.currentThread().isInterrupted()) { throw error; }
                 log.warn("Processing deferred for recording: {}", path, error);
                 deferred = error;
             }
@@ -81,9 +80,9 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
         if (!FileUtil.exist(path) || statusManager.isPathOccupied(path, StreamerInfoHolder.getCurStreamerName())) {
             return Collections.emptyList();
         }
-        FileStatusModel status;
+        RecordingProgress status;
         try {
-            status = FileStatusModel.loadFromFile(path);
+            status = RecordingProgress.loadFromFile(path);
         } catch (JSONException error) {
             // 仅隔离进度损坏的目录，不重置已投稿记录，也不输出可能含业务数据的 JSON。
             log.warn("Invalid file status, retaining recording: {}", path);
@@ -99,8 +98,8 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
             if (status.isFinishedPlugin(name) || !plugins.containsKey(name)) { continue; }
             status = runPlugin(path, ProcessPluginEnum.of(name), status);
         }
-        List<File> files = VideoFileUtil.listRecordedFiles(path).stream()
-                .filter(file -> !RecordConstant.HL_VIDEO.equals(file.getName()))
+        List<File> files = RecordingDirectory.listRecordedFiles(path).stream()
+                .filter(file -> !RecordingFiles.HL_VIDEO.equals(file.getName()))
                 .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex).thenComparing(File::getName))
                 .collect(Collectors.toList());
         // 投稿完成按目录记录，不能跳过损坏的分片后把整场标为成功。
@@ -114,14 +113,14 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
     }
 
     /** 许可和目录占用在各自 finally 释放；未获得许可不能释放。 */
-    private FileStatusModel runPlugin(String path, ProcessPluginEnum type, FileStatusModel status) {
+    private RecordingProgress runPlugin(String path, ProcessPluginEnum type, RecordingProgress status) {
         String name = type.getType();
         if (!statusManager.tryStartPostProcess(path, name)) {
-            throw new StreamerRecordException(ErrorEnum.PROCESS_LATER);
+            throw new StreamMoveException(ErrorCode.PROCESS_LATER);
         }
         try {
             Semaphore permit = pluginSemaphoreMap.get(name);
-            if (!permit.tryAcquire()) { throw new StreamerRecordException(ErrorEnum.PROCESS_LATER); }
+            if (!permit.tryAcquire()) { throw new StreamMoveException(ErrorCode.PROCESS_LATER); }
             try { return executePlugin(path, type, status); }
             finally { permit.release(); }
         } finally {
@@ -130,21 +129,21 @@ public class WorkProcessStageProcessor extends AbstractStageProcessor {
     }
 
     /** 系统插件和未完成处理阻止交付；普通可选插件保留原异常继续策略。 */
-    private FileStatusModel executePlugin(String path, ProcessPluginEnum type, FileStatusModel previous) {
+    private RecordingProgress executePlugin(String path, ProcessPluginEnum type, RecordingProgress previous) {
         VideoProcessPlugin plugin = plugins.get(type.getType());
         try {
-            if (!plugin.process(path)) { throw new StreamerRecordException(ErrorEnum.PROCESS_LATER); }
+            if (!plugin.process(path)) { throw new StreamMoveException(ErrorCode.PROCESS_LATER); }
         } catch (RuntimeException error) {
-            if (type.isSystem() || (error instanceof StreamerRecordException
-                    && ((StreamerRecordException) error).getErrorEnum() == ErrorEnum.PROCESS_LATER)) {
+            if (type.isSystem() || (error instanceof StreamMoveException
+                    && ((StreamMoveException) error).getErrorCode() == ErrorCode.PROCESS_LATER)) {
                 throw error;
             }
             log.error("Optional plugin processing failed, plugin: {}, path: {}", type.getType(), path, error);
             return previous;
         }
         // 完成记录属于处理阶段；落盘失败不能按可选插件失败吞掉并继续上传。
-        FileStatusModel status = FileStatusModel.loadFromFile(path);
-        if (status == null) { throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Processing state unavailable: " + path); }
+        RecordingProgress status = RecordingProgress.loadFromFile(path);
+        if (status == null) { throw new StreamMoveException(ErrorCode.PROCESS_LATER, "Processing state unavailable: " + path); }
         status.finishPlugin(type.getType());
         status.writeSelfToFile(path);
         log.info("Plugin processing succeeded, plugin: {}, path: {}", type.getType(), path);

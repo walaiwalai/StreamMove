@@ -10,11 +10,12 @@
     <version>1.0-SNAPSHOT</version>
 
     <modules>
+        <module>sh-common</module>
+        <module>sh-task</module>
         <module>sh-engine</module>
         <module>sh-start</module>
         <module>sh-schedule</module>
         <module>sh-config</module>
-        <module>sh-message</module>
     </modules>
 
     <properties>
@@ -34,10 +35,8 @@
         <logback.version>1.1.7</logback.version>
         <slf4j.version>1.7.21</slf4j.version>
         <httpclient.version>4.5.2</httpclient.version>
-        <httpclient.component.version>4.5.8</httpclient.component.version>
         <quartz.version>2.3.0</quartz.version>
         <ordinaryroad-live-chat-client.version>1.5.3</ordinaryroad-live-chat-client.version>
-        <redisson.version>4.7.0</redisson.version>
         <netty.version>4.2.16.Final</netty.version>
     </properties>
 
@@ -173,12 +172,6 @@
                 <artifactId>bitcoinj-core</artifactId>
                 <version>0.15.10</version>
             </dependency>
-            <!--            minio-->
-            <dependency>
-                <groupId>io.minio</groupId>
-                <artifactId>minio</artifactId>
-                <version>8.3.0</version>
-            </dependency>
 
             <!-- http-->
             <dependency>
@@ -187,14 +180,15 @@
                 <version>${httpclient.version}</version>
             </dependency>
             <dependency>
-                <groupId>org.apache.httpcomponents</groupId>
-                <artifactId>httpmime</artifactId>
-                <version>${httpclient.component.version}</version>
-            </dependency>
-            <dependency>
                 <groupId>com.squareup.okhttp3</groupId>
                 <artifactId>okhttp</artifactId>
                 <version>4.8.1</version>
+            </dependency>
+            <!-- 保持 OkHttp 4.8.1 的 Okio 版本，避免 Task 的 DashScope 传递依赖改变启动包。 -->
+            <dependency>
+                <groupId>com.squareup.okio</groupId>
+                <artifactId>okio</artifactId>
+                <version>2.7.0</version>
             </dependency>
 
             <dependency>
@@ -221,11 +215,6 @@
                 <version>1.48.0</version>
             </dependency>
 
-            <dependency>
-                <groupId>com.amazonaws</groupId>
-                <artifactId>aws-java-sdk-s3</artifactId>
-                <version>1.12.521</version>
-            </dependency>
 
             <!--弹幕-->
             <dependency>
@@ -286,6 +275,18 @@
 
             <dependency>
                 <groupId>com.sh</groupId>
+                <artifactId>sh-common</artifactId>
+                <version>1.0-SNAPSHOT</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.sh</groupId>
+                <artifactId>sh-task</artifactId>
+                <version>1.0-SNAPSHOT</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.sh</groupId>
                 <artifactId>sh-engine</artifactId>
                 <version>1.0-SNAPSHOT</version>
             </dependency>
@@ -302,11 +303,6 @@
                 <version>1.0-SNAPSHOT</version>
             </dependency>
 
-            <dependency>
-                <groupId>com.sh</groupId>
-                <artifactId>sh-message</artifactId>
-                <version>1.0-SNAPSHOT</version>
-            </dependency>
 
 
         </dependencies>

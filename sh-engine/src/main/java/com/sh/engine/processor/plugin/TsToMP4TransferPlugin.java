@@ -3,7 +3,7 @@ package com.sh.engine.processor.plugin;
 import com.sh.config.utils.EnvUtil;
 import com.sh.engine.constant.ProcessPluginEnum;
 import com.sh.engine.service.VideoMergeService;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.service.WeComBotNotifier;
 import cn.hutool.core.io.file.FileNameUtil;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.filefilter.FileFilterUtils;
@@ -24,7 +24,7 @@ public class TsToMP4TransferPlugin implements VideoProcessPlugin {
     @Resource
     private VideoMergeService videoMergeService;
     @Resource
-    private MsgSendService msgSendService;
+    private WeComBotNotifier weComBotNotifier;
 
     @Override
     public String getPluginName() {
@@ -45,7 +45,7 @@ public class TsToMP4TransferPlugin implements VideoProcessPlugin {
             }
 
             if (!videoMergeService.ts2Mp4(tsFile)) {
-                msgSendService.sendText("ts文件转换成MP4失败！路径为：" + tsFile.getAbsolutePath());
+                weComBotNotifier.sendText("ts文件转换成MP4失败！路径为：" + tsFile.getAbsolutePath());
                 return false;
             }
             if (EnvUtil.isProd()) { FileUtils.deleteQuietly(tsFile); }

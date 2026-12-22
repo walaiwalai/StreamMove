@@ -1,5 +1,6 @@
 package com.sh.engine.processor.recorder.danmu;
 
+import com.sh.common.danmaku.DanmakuEntry;
 import com.alibaba.fastjson.JSON;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.base.Preconditions;
@@ -49,7 +50,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
-import static com.sh.engine.constant.RecordConstant.DAMAKU_TXT_ALL_FILE;
+import static com.sh.common.constant.RecordingFiles.DAMAKU_TXT_ALL_FILE;
 
 /**
  * 基于ordinaryroad-live-chat-client的弹幕录制器
@@ -87,7 +88,7 @@ public class OrdinaryroadDamakuRecorder implements DanmakuRecorder {
     /**
      * 待写入的弹幕缓存列表
      */
-    private List<SimpleDanmaku> pendingDanmakus = new ArrayList<>();
+    private List<DanmakuEntry> pendingDanmakus = new ArrayList<>();
     
     /**
      * 批量写入大小
@@ -210,7 +211,7 @@ public class OrdinaryroadDamakuRecorder implements DanmakuRecorder {
         }
         lock.lock();
         try {
-            for (SimpleDanmaku danmaku : pendingDanmakus) {
+            for (DanmakuEntry danmaku : pendingDanmakus) {
                 currentDanmuWriter.write(danmaku.toLine());
                 currentDanmuWriter.newLine();
             }
@@ -231,7 +232,7 @@ public class OrdinaryroadDamakuRecorder implements DanmakuRecorder {
         try {
             totalDamakuCnt++;
             // 创建弹幕对象并加入待写入列表
-            SimpleDanmaku danmaku = new SimpleDanmaku((createTime - currentPeriodStartTime) / 1000.0f, createTime / 1000, content, "ffffff");
+            DanmakuEntry danmaku = new DanmakuEntry((createTime - currentPeriodStartTime) / 1000.0f, createTime / 1000, content, "ffffff");
             pendingDanmakus.add(danmaku);
             
             // 如果待写入列表达到批次大小，则立即刷新

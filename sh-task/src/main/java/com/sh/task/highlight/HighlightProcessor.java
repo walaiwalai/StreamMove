@@ -1,0 +1,108 @@
+package com.sh.task.highlight;
+
+import com.sh.common.constant.RecordingFiles;
+import com.sh.common.delivery.RecordingJob;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
+import com.sh.common.utils.DiskSpaceGuard;
+import com.sh.common.utils.FileStoreUtil;
+import com.sh.task.highlight.analysis.SeiMediaClock;
+import com.sh.task.model.*;
+import com.sh.task.model.HighlightEvidence.InputMapping;
+import com.sh.task.model.RecordingTaskState.Outcome;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.springframework.stereotype.Component;
+
+import javax.annotation.Resource;
+import java.io.File;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
+import java.util.*;
+
+/** 只处理已落盘的精彩剪辑素材。成片和审片记录写入后，由整场任务保存插件进度。 */
+@Component
+public class HighlightProcessor {
+    public static final String EDITION = "edition.json";
+    public static final String REVIEW_AUDIT = "review-audit.zip";
+
+    @Resource private SeiMediaClock clock;
+    @Resource private HighlightTimelineScanner timeline;
+    @Resource private CandidateRecallPlanner planner;
+    @Resource private CandidateMediaCutter cutter;
+    @Resource private HighlightReviewer reviewer;
+    @Resource private HighlightHeadlineWriter headlineWriter;
+    @Resource private HighlightReviewCheckpoint reviewFiles;
+    @Resource private HighlightAdvertisementMaskDetector maskDetector;
+    @Resource private HighlightVideoRenderer renderer;
+
+    /** 按游戏复核候选，合格素材沿原合成器生成一个原子提交的成片。 */
+    public Outcome process(RecordingJob job, Path directory) throws Exception {
+        File target = directory.resolve(RecordingFiles.HL_VIDEO).toFile();
+        if (target.isFile()) { return Outcome.DELIVERED; }
+        File work = directory.resolve(".highlight-work").toFile();
+        List<HighlightClipReview> reviewed = new ArrayList<>();
+        GameHighlightRules rules = GameHighlightRules.forGame(job.getGame(), job.getGamePlayerName());
+        List<File> videos = new ArrayList<>();
+        for (RecordingJob.Asset video : job.getVideos()) {
+            videos.add(new File(work, "inputs/" + video.getFilename()));
+        }
+        HighlightProcessContext context = new HighlightProcessContext(directory.toString(), videos, work);
+        List<SeiMediaClock.Source> sources = clock.read(videos);
+        List<HighlightEvidence.Frame> frames = timeline.scan(context, job.getGame(), sources);
+        List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames, job.getGame(), job.getGamePlayerName());
+        if (windows.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
+        HighlightContentContext content = new HighlightContentContext(job.getGame(), job.publicCreator());
+        for (InputMapping mapping : cutter.cut(work.toPath(), sources, windows, job.getJobId())) {
+            reviewed.addAll(reviewer.review(mapping, work, rules, content));
+        }
+        List<HighlightClipReview> ranked = reviewer.select(reviewed, work, job.getReviewPolicy(), content);
+        return render(job, directory, ranked, content);
+    }
+
+    /** 封面和媒体内标题使用同一份事实文案，标题与音视频一起校验并原子提交。 */
+    private Outcome render(RecordingJob job, Path directory, List<HighlightClipReview> ranked,
+                           HighlightContentContext content) throws Exception {
+        File work = directory.resolve(".highlight-work").toFile();
+        File target = directory.resolve(RecordingFiles.HL_VIDEO).toFile();
+        List<VideoInterval> selected = new ArrayList<>();
+        for (HighlightClipReview clip : ranked) { selected.addAll(clip.getOutputIntervals()); }
+        if (selected.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
+        DiskSpaceGuard.writing(directory);
+        HighlightHeadlineWriter.Headline headline = headlineWriter.write(content, ranked, work);
+        if (headline.getOrigin() == HighlightHeadlineWriter.Origin.DRAFT_REJECTED) {
+            return Outcome.HEADLINE_REJECTED;
+        }
+        if (headline.getOrigin() != HighlightHeadlineWriter.Origin.GENERATED) {
+            throw new StreamMoveException(ErrorCode.PROCESS_LATER, "Approved highlight headline is not available: " + headline.getOrigin());
+        }
+        String title = headline.getTitle();
+        HighlightMaskPlan masks = maskDetector.detect(selected, work,
+                new HashSet<>(Arrays.asList(content.getCreator(), job.getGamePlayerName())));
+        File rendered = new File(work, "highlight.rendered.mp4");
+        boolean success = renderer.mergeWithCover(selected, rendered, title, masks, job.getGame());
+        if (!success || !rendered.isFile() || rendered.length() <= 0) {
+            throw new StreamMoveException(ErrorCode.PROCESS_PLUGIN_FAILED, "Cannot render highlight deliverable");
+        }
+        File pending = new File(work, "highlight.pending.mp4");
+        HighlightVideoRenderer.writeTitle(rendered, pending, title);
+        HighlightVideoRenderer.validateClip(pending, HighlightVideoRenderer.highlightDuration(selected));
+        try (FileChannel channel = FileChannel.open(pending.toPath(), StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+        Path metadata = directory.resolve(RecordingFiles.RECORD_METADATA_DIRECTORY);
+        FileStoreUtil.saveAtomically(metadata.resolve(EDITION).toFile(), new EditionAudit(content, ranked, title));
+        reviewFiles.archiveAudits(work, metadata.resolve(REVIEW_AUDIT).toFile());
+        Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        FileStoreUtil.forceDirectory(directory);
+        return Outcome.DELIVERED;
+    }
+
+    @Getter
+    @AllArgsConstructor
+    private static final class EditionAudit {
+        private final HighlightContentContext context;
+        private final List<HighlightClipReview> selected;
+        private final String title;
+    }
+}

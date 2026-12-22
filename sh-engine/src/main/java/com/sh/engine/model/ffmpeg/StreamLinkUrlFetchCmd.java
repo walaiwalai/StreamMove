@@ -1,5 +1,6 @@
 package com.sh.engine.model.ffmpeg;
 
+import com.sh.common.media.AbstractCmd;
 import cn.hutool.extra.spring.SpringUtil;
 import com.sh.config.manager.CommonParamCache;
 import com.sh.config.model.config.CommonParamKey;

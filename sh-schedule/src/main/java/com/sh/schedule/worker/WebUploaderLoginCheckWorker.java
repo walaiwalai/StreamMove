@@ -3,12 +3,11 @@ package com.sh.schedule.worker;
 import cn.hutool.extra.spring.SpringUtil;
 import com.sh.config.manager.ConfigFetcher;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.engine.constant.UploadPlatformEnum;
-import com.sh.engine.processor.uploader.UploaderFactory;
-import com.sh.engine.processor.uploader.douyin.DouyinWebRequestSigner;
-import com.sh.engine.processor.uploader.meituan.MeituanWebSession;
-import com.sh.engine.processor.uploader.wechat.WechatVideoWebSession;
-import com.sh.message.service.MsgSendService;
+import com.sh.common.constant.UploadPlatform;
+import com.sh.common.uploader.douyin.DouyinWebRequestSigner;
+import com.sh.common.uploader.meituan.MeituanWebSession;
+import com.sh.common.uploader.wechat.WechatVideoWebSession;
+import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.quartz.DisallowConcurrentExecution;
@@ -30,65 +29,59 @@ public class WebUploaderLoginCheckWorker extends ProcessWorker {
         if (StringUtils.isBlank(accountSavePath)) {
             throw new IllegalStateException("sh.account-save.path 未配置");
         }
-        MsgSendService msgSendService = SpringUtil.getBean(MsgSendService.class);
-        checkPlatform(UploadPlatformEnum.DOU_YIN_WEB, accountSavePath, msgSendService);
-        checkPlatform(UploadPlatformEnum.WECHAT_VIDEO_WEB, accountSavePath, msgSendService);
-        checkPlatform(UploadPlatformEnum.MEI_TUAN_VIDEO, accountSavePath, msgSendService);
+        WeComBotNotifier weComBotNotifier = SpringUtil.getBean(WeComBotNotifier.class);
+        checkPlatform(UploadPlatform.DOU_YIN_WEB, accountSavePath, weComBotNotifier);
+        checkPlatform(UploadPlatform.WECHAT_VIDEO_WEB, accountSavePath, weComBotNotifier);
+        checkPlatform(UploadPlatform.MEI_TUAN_VIDEO, accountSavePath, weComBotNotifier);
     }
 
-    private void checkPlatform(UploadPlatformEnum platform,
+    private void checkPlatform(UploadPlatform platform,
                                String accountSavePath,
-                               MsgSendService msgSendService) {
+                               WeComBotNotifier weComBotNotifier) {
         String platformType = platform.getType();
         if (!isPlatformConfigured(platformType)) {
             log.info("No streamer uses {}, skip login-state health check", platformType);
             return;
         }
-        Semaphore semaphore = UploaderFactory.getUploaderSemaphore(platformType);
-        if (semaphore == null) {
-            log.warn("Uploader semaphore is unavailable, skip login-state health check: {}",
-                    platformType);
-            return;
-        }
+        Semaphore semaphore = platform.getUploadSlots();
         if (!semaphore.tryAcquire()) {
             log.info("{} is uploading or checking login state, skip this health check",
                     platformType);
             return;
         }
 
-        File storageStateFile = new File(accountSavePath,
-                UploaderFactory.getAccountFileName(platformType));
         try {
-            openAndCloseSession(platform, storageStateFile, msgSendService);
+            File storageStateFile = new File(accountSavePath, platform.getAccountFileName());
+            openAndCloseSession(platform, storageStateFile, weComBotNotifier);
             log.info("{} login-state health check succeeded: {}", platformType,
                     storageStateFile.getAbsolutePath());
         } catch (RuntimeException e) {
             String message = platform.getDesc() + "登录态主动检查失败，将在下次检查或上传时重试。\n原因: "
                     + e.getMessage();
             log.error(message, e);
-            msgSendService.sendText(message);
+            weComBotNotifier.sendText(message);
         } finally {
             semaphore.release();
         }
     }
 
-    private static void openAndCloseSession(UploadPlatformEnum platform,
+    private static void openAndCloseSession(UploadPlatform platform,
                                             File storageStateFile,
-                                            MsgSendService msgSendService) {
+                                            WeComBotNotifier weComBotNotifier) {
         switch (platform) {
             case DOU_YIN_WEB:
                 try (DouyinWebRequestSigner ignored = new DouyinWebRequestSigner(
-                        storageStateFile, msgSendService)) {
+                        storageStateFile, weComBotNotifier)) {
                     return;
                 }
             case WECHAT_VIDEO_WEB:
                 try (WechatVideoWebSession ignored = new WechatVideoWebSession(
-                        storageStateFile, msgSendService)) {
+                        storageStateFile, weComBotNotifier)) {
                     return;
                 }
             case MEI_TUAN_VIDEO:
                 try (MeituanWebSession ignored = new MeituanWebSession(
-                        storageStateFile, msgSendService)) {
+                        storageStateFile, weComBotNotifier)) {
                     return;
                 }
             default:

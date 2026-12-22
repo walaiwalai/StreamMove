@@ -1,9 +1,8 @@
 package com.sh.engine.processor.checker;
 
 import com.alibaba.fastjson.JSON;
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
-import com.sh.config.utils.FileStoreUtil;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.Cookie;
 import okhttp3.CookieJar;
@@ -20,6 +19,8 @@ import org.springframework.stereotype.Component;
 import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
@@ -83,11 +84,11 @@ public class StreamrecorderIOLoginManager {
                     return response.body().string();
                 }
                 if (attempt > 0 || !isUnauthenticated(response)) {
-                    throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR,
+                    throw new StreamMoveException(ErrorCode.HTTP_REQUEST_ERROR,
                             "Streamrecorder recordings request failed, HTTP " + response.code());
                 }
             } catch (IOException e) {
-                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR,
+                throw new StreamMoveException(ErrorCode.HTTP_REQUEST_ERROR,
                         "Failed to fetch Streamrecorder recordings", e);
             }
             authentication = authenticationFor(authentication);
@@ -112,7 +113,7 @@ public class StreamrecorderIOLoginManager {
     private AuthenticationSnapshot authenticationFor(AuthenticationSnapshot rejected) {
         synchronized (loginMonitor) {
             if (System.currentTimeMillis() < loginRetryAtMillis) {
-                throw new StreamerRecordException(ErrorEnum.PROCESS_LATER, "Streamrecorder login is cooling down");
+                throw new StreamMoveException(ErrorCode.PROCESS_LATER, "Streamrecorder login is cooling down");
             }
             if (rejected != null && rejected.cookieGeneration == cookieGeneration) {
                 log.info("Refreshing expired Streamrecorder cookies");
@@ -135,7 +136,7 @@ public class StreamrecorderIOLoginManager {
         try {
             doLogin();
             if (cookieJar.getCookiesByDomain(DOMAIN).isEmpty()) {
-                throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Streamrecorder login returned no cookies");
+                throw new StreamMoveException(ErrorCode.HTTP_REQUEST_ERROR, "Streamrecorder login returned no cookies");
             }
         } catch (RuntimeException e) {
             loginRetryAtMillis = System.currentTimeMillis() + LOGIN_COOLDOWN_MILLIS;
@@ -157,7 +158,7 @@ public class StreamrecorderIOLoginManager {
                 return false;
             }
 
-            String cookieString = FileStoreUtil.loadStringFromFile(cookiesFile);
+            String cookieString = new String(Files.readAllBytes(cookiesFile.toPath()), StandardCharsets.UTF_8);
             if (StringUtils.isBlank(cookieString)) {
                 return false;
             }
@@ -179,7 +180,7 @@ public class StreamrecorderIOLoginManager {
             String cookieString = cookieJar.getCookieString(DOMAIN);
             if (StringUtils.isNotBlank(cookieString)) {
                 File cookiesFile = new File(accountSavePath, COOKIES_FILE_NAME);
-                FileStoreUtil.saveStringToFile(cookiesFile, cookieString);
+                Files.write(cookiesFile.toPath(), cookieString.getBytes(StandardCharsets.UTF_8));
                 log.info("Saved cookies to file");
             }
         } catch (Exception e) {
@@ -201,7 +202,7 @@ public class StreamrecorderIOLoginManager {
             getLoginPage();
             postLoginRequest();
         } catch (IOException e) {
-            throw new StreamerRecordException(ErrorEnum.HTTP_REQUEST_ERROR, "Failed to login to streamrecorder.io", e);
+            throw new StreamMoveException(ErrorCode.HTTP_REQUEST_ERROR, "Failed to login to streamrecorder.io", e);
         }
     }
 

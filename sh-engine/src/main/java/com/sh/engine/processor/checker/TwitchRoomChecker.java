@@ -6,7 +6,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.sh.config.model.config.StreamerConfig;
-import com.sh.config.utils.OkHttpClientUtil;
+import com.sh.common.utils.OkHttpClientUtil;
 import com.sh.engine.constant.StreamChannelTypeEnum;
 import com.sh.engine.manager.CacheBizManager;
 import com.sh.engine.processor.recorder.danmu.DanmakuRecorder;

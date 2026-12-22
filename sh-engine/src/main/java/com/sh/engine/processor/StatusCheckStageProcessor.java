@@ -1,7 +1,7 @@
 package com.sh.engine.processor;
 
-import com.sh.config.exception.ErrorEnum;
-import com.sh.config.exception.StreamerRecordException;
+import com.sh.common.exception.ErrorCode;
+import com.sh.common.exception.StreamMoveException;
 import com.sh.config.manager.StatusManager;
 import com.sh.engine.constant.RecordStageEnum;
 import com.sh.engine.constant.RecordTaskStateEnum;
@@ -33,7 +33,7 @@ public class StatusCheckStageProcessor extends AbstractStageProcessor {
         boolean isLastRecording = statusManager.isRoomPathFetchStream(name);
         if (isLastRecording) {
             log.info("{} is recording...", name);
-            throw new StreamerRecordException(ErrorEnum.FORCE_TO_PROCESS);
+            throw new StreamMoveException(ErrorCode.FORCE_TO_PROCESS);
         }
     }
 

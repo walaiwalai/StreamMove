@@ -1,6 +1,5 @@
 package com.sh.config.manager;
 
-import com.sh.config.configuration.DriverMode;
 import com.sh.config.mapper.CommonParamMapper;
 import com.sh.config.model.dao.CommonParamDO;
 import lombok.extern.slf4j.Slf4j;
@@ -12,7 +11,6 @@ import java.util.*;
 
 /** driver 独占数据库参数刷新；task 只读取 Redis 或任务参数。 */
 @Component
-@DriverMode
 @Slf4j
 public class CommonParamRefresher {
     @Resource

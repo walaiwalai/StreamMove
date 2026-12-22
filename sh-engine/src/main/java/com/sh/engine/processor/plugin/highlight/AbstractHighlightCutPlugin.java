@@ -1,12 +1,13 @@
 package com.sh.engine.processor.plugin.highlight;
 
-import com.sh.engine.constant.*;
+import com.sh.common.delivery.HighlightGame;
+import com.sh.engine.delivery.DriverRecordingDelivery;
 import com.sh.engine.processor.plugin.VideoProcessPlugin;
 import javax.annotation.Resource;
 
 /** 游戏插件只交付整场原片。 */
 public abstract class AbstractHighlightCutPlugin implements VideoProcessPlugin {
-    @Resource private DriverHighlightDelivery delivery;
+    @Resource private DriverRecordingDelivery delivery;
 
     @Override
     public final boolean process(String recordPath) {

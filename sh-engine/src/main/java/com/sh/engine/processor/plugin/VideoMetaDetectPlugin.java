@@ -1,14 +1,15 @@
 package com.sh.engine.processor.plugin;
 
-import com.sh.config.exception.StreamerRecordException;
-import com.sh.config.model.storage.FileStatusModel;
-import com.sh.config.model.storage.FileStatusModel.VideoMetaInfo;
-import com.sh.config.utils.DateUtil;
-import com.sh.config.utils.VideoFileUtil;
+import com.sh.common.exception.StreamMoveException;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.model.storage.RecordingProgress.VideoMetaInfo;
+import com.sh.engine.util.DateUtil;
+import com.sh.common.utils.VideoFileUtil;
+import com.sh.engine.util.RecordingDirectory;
 import com.sh.engine.constant.ProcessPluginEnum;
-import com.sh.engine.constant.RecordConstant;
-import com.sh.engine.model.ffmpeg.VideoDurationDetectCmd;
-import com.sh.engine.model.ffmpeg.VideoSizeDetectCmd;
+import com.sh.common.constant.RecordingFiles;
+import com.sh.common.media.VideoDurationDetectCmd;
+import com.sh.common.media.VideoSizeDetectCmd;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.stereotype.Component;
@@ -31,9 +32,9 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
     @Override
     public boolean process(String recordPath) {
         // 历史精彩成片不参与原片探测，损坏时也不能阻塞整场录播。
-        List<File> videoFiles = VideoFileUtil.listRecordedFiles(recordPath)
+        List<File> videoFiles = RecordingDirectory.listRecordedFiles(recordPath)
                 .stream()
-                .filter(file -> !RecordConstant.HL_VIDEO.equals(file.getName()))
+                .filter(file -> !RecordingFiles.HL_VIDEO.equals(file.getName()))
                 .sorted(Comparator.comparingInt(VideoFileUtil::getVideoIndex).thenComparing(File::getName))
                 .collect(Collectors.toList());
         if (CollectionUtils.isEmpty(videoFiles)) {
@@ -42,14 +43,14 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
         }
 
         // 创建视频元信息映射
-        FileStatusModel fileStatusModel = FileStatusModel.loadFromFile(recordPath);
-        Map<String, VideoMetaInfo> metaMap = fileStatusModel.getMetaMap();
+        RecordingProgress recordingProgress = RecordingProgress.loadFromFile(recordPath);
+        Map<String, VideoMetaInfo> metaMap = recordingProgress.getMetaMap();
         if (metaMap == null) {
             metaMap = new HashMap<>();
         }
 
         // 处理每个视频文件，获取元信息
-        Date baseRecordTime = DateUtil.covertStr2Date((new File(recordPath)).getName(), DateUtil.YYYY_MM_DD_HH_MM_SS_V2);
+        Date baseRecordTime = DateUtil.covertStr2Date((new File(recordPath)).getName(), RecordingFiles.RECORDED_AT_FORMAT);
         long start = baseRecordTime.getTime() / 1000;
         for (File videoFile : videoFiles) {
             VideoMetaInfo info = metaMap.get(videoFile.getName());
@@ -63,8 +64,8 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
             info.setRecordEndTimeStamp(start);
         }
 
-        fileStatusModel.setMetaMap(metaMap);
-        fileStatusModel.writeSelfToFile(recordPath);
+        recordingProgress.setMetaMap(metaMap);
+        recordingProgress.writeSelfToFile(recordPath);
         return true;
     }
 
@@ -77,7 +78,7 @@ public class VideoMetaDetectPlugin implements VideoProcessPlugin {
             if (!duration.isNormalExit() || !(duration.getDurationSeconds() > 0)) { return null; }
             size.execute(PROBE_TIMEOUT_SECONDS);
             if (!size.isNormalExit()) { return null; }
-        } catch (StreamerRecordException error) {
+        } catch (StreamMoveException error) {
             if (Thread.currentThread().isInterrupted()) { throw error; }
             log.warn("Media probe failed, retaining recording: {}", file, error);
             return null;
