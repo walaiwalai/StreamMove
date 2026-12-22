@@ -51,8 +51,8 @@ public class BiliWebVideoUploadCommand {
         this(videoFile, cookies, cookies);
     }
 
-    /** 临时素材只向预上传入口提供登录信息，分片和合片仅带本次上传授权。 */
-    public static BiliWebVideoUploadCommand forMaterial(File file, String cookies) {
+    /** 整场交付使用投稿账号，分片和合片只带本次上传授权。 */
+    public static BiliWebVideoUploadCommand forDelivery(File file, String cookies) {
         return new BiliWebVideoUploadCommand(file, cookies, null);
     }
 
@@ -83,7 +83,7 @@ public class BiliWebVideoUploadCommand {
         return biliWebPreUploadParams.getUploadUrl();
     }
 
-    /** 只供已合片的临时素材传输使用，不记录到本地元数据。 */
+    /** 只供 Task 下载已合片的原片，不记录到本地元数据。 */
     public String uploadAuthorization() {
         return biliWebPreUploadParams.getAuth();
     }

@@ -58,7 +58,7 @@ public class DriverRecordingDelivery {
             }
             job.setPublication(game == null ? new PublicationPlan() : publication(config));
             job.getPublication().validate();
-            job.setVideos(store.uploadVideos(videos, config.getCertainBiliCookies()));
+            job.setVideos(store.uploadVideos(videos, config));
             job.setDanmaku(store.uploadDanmaku(job.getJobId(), new File(path)));
             if (!queue.submit(job)) {
                 log.info("Skipping recording submission, task offline or queue full, jobId: {}", job.getJobId());

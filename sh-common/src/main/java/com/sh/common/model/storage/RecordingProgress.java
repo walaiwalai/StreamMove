@@ -64,6 +64,9 @@ public class RecordingProgress {
      */
     private Long biliWebPostedAid;
 
+    /** 已上传视频的 B 站账号，防止切换账号后用旧文件标识投稿。 */
+    private String biliWebUploadUid;
+
     /**
      * 写到fileStatus.json
      */

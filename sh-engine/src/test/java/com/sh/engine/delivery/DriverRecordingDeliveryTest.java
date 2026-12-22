@@ -176,7 +176,7 @@ public class DriverRecordingDeliveryTest {
         assertEquals("P02.mp4", job.getVideos().get(1).getFilename());
         assertEquals("P10.mp4", job.getVideos().get(2).getFilename());
         verify(store).uploadDanmaku(job.getJobId(), directory);
-        verify(store).uploadVideos(anyList(), eq("private-override"));
+        verify(store).uploadVideos(anyList(), same(config));
         assertEquals(36, job.getPublication().getFailedUploadHours());
         assertEquals(Collections.singletonList("DOU_YIN_WEB"), job.getPublication().getPlatforms());
         assertEquals("public neutral", job.getCreatorName());

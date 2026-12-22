@@ -25,26 +25,19 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <header>
 <div class="k">STREAMMOVE　/　架构提案　·　待评审</div>
 <h1>整场录像交付与文件清理</h1>
-<p>Driver 用正式账号发布原片。需要加工时，另用素材账号上传整场视频，Task 在 Mac 上制作并发布成片。两端各自保存投稿进度，独立清理本地文件。</p>
+<p>Driver 上传一次原片，按配置投稿并向 Task 交付下载授权。Task 在 Mac 上制作并发布成片。两端各自保存投稿进度，独立清理本地文件。</p>
 <nav><a href="#handoff">账号与投稿</a><a href="#structure">清理职责</a><a href="#driver">录制与重试</a><a href="#task">整场下载与精剪</a><a href="#execution">安全删除</a><a href="#delivery">落地与验收</a></nav>
 </header>
 <section id="handoff">
-<span class="k">DRIVER → TASK　/　目标方案 · 尚未部署</span>
-<h2>同一场录像，两条独立的上传路径</h2>
-<div class="node shared"><b>Driver 完成录制</b><small>保留按录制顺序排列的原片 P01、P02 … 及每段起止时间</small></div>
+<span class="k">DRIVER → TASK　/　整场交付</span>
+<h2>同一份原片只上传一次</h2>
+<div class="node shared"><b>Driver 按分 P 上传原片至 UPOS</b><small>优先使用主播的 <code>certainBiliCookies</code>，未配置时使用当前环境的 <code>biliCookies</code></small></div>
 <div class="pair" aria-hidden="true"><div class="stem">↓</div><div class="stem">↓</div></div>
 <div class="pair">
-<div class="node d"><b>正式投稿 · 按原片平台配置执行</b><small>Driver 使用主播专属账号或现有正式账号<br>上传原片 → 提交 B 站稿件 → 记录投稿进度</small></div>
-<div class="node t"><b>临时素材 · 有加工需求且 Task 可用</b><small>Driver 只使用 Mac 登录的独立素材账号<br>上传完整原片至 UPOS → 合片完成即停止，不投稿</small></div>
+<div class="node d"><b>原片投稿 · 配置 B 站时执行</b><small>保存每个分 P 的服务器文件名和大小，核对账号 UID<br>复用已上传文件 → 提交稿件 → 加入合集</small></div>
+<div class="node t"><b>Task 加工 · 有需求且 Task 可用</b><small>按顺序交付原片地址和临时授权<br>下载校验 → 本地加工 → 按成片平台配置发布</small></div>
 </div>
-<p class="note">有加工需求且正式投稿 B 站时，同一份原片会上传两次。临时上传不写入正式投稿的文件记录，不复用另一账号的 <code>serverFileName</code>。正式投稿无需等待 Task 下载、剪辑或发布。</p>
-<h3>账号如何配置</h3>
-<table><thead><tr><th>用途</th><th>Driver 读取的配置</th><th>允许的操作</th></tr></thead><tbody>
-<tr><td>正式原片</td><td>沿用 <code>certainBiliCookies</code> 优先、<code>biliCookies</code> 次之</td><td>上传原片、投稿、加入合集</td></tr>
-<tr><td>临时素材</td><td><code>CommonParamKey.BILI_MATERIAL_COOKIES</code>，键名 <code>biliMaterialCookies</code></td><td>只上传和合片。缺失、失效或与正式账号相同时跳过本场加工，禁止回退到正式凭据</td></tr>
-<tr><td>Task 成片</td><td>沿用成片目标平台的独立登录配置</td><td>仅将加工结果发布到指定平台，不代投整场原片</td></tr>
-</tbody></table>
-<p>由配置维护者把 Mac 上登录的素材账号 Cookie 配到各 Driver 环境的 <code>stream_common_param</code>，按原流程刷新 <code>CommonParamCache</code>。素材和已配置的正式 Cookie 都要包含 DedeUserID。Driver 逐一核对 UID，身份缺失、重复或冲突时跳过交付。Cookie 不进入任务消息、日志、仓库或场次文件。</p>
+<p class="note">仅加工时不提交 B 站稿件。原片投稿无需等待 Task 下载。每个上传成功的分 P 只统计一次流量，B 站专属目录的同名视频与原片分别上传。登录 Cookie 不进入待办或场次文件。</p>
 <h3>只把素材下载信息交给 Task</h3>
 <div class="steps"><div class="node d">Driver<small>整场视频分 P 放 UPOS<br>完整弹幕放 OSS</small></div><i>→</i><div class="node shared">Redis 单向待办<small>场次、分 P 顺序和时间、临时授权、大小与摘要、加工要求和成片平台</small></div><i>→</i><div class="node t">Mac 下载一次<small>校验原片 → 本地分析与精剪<br>按需合成弹幕 → 发布成片</small></div></div>
 <p>本场由 Mac 本地抽帧、识别、召回及精剪。配置 DAMAKU_MERGE 时，Task 把带弹幕的分 P 放在场次目录下的 danmaku 文件夹，仅供本地查看。Driver 不再粗剪或逐帧请求识别。Redis 只传递场次待办和心跳。Task 在本地抽帧和提取音频，直接调用识别服务。完整弹幕由 OSS 桶生命周期回收。</p>
@@ -82,14 +75,14 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <section id="task">
 <span class="k">03　/　整场素材交付</span><h2>加工可以跳过，原片照常投稿</h2>
 <div class="r"><div class="node">未启用加工、Task 离线或队列已满</div><i>→</i><div class="node">省去临时上传。Driver 只投原片，Task 上线后不补加工</div></div>
-<div class="r"><div class="node">素材账号不可用、任一必需分 P 上传失败</div><i>→</i><div class="node">不发残缺任务，不转存 OSS，不改正式投稿的成功或重试进度</div></div>
+<div class="r"><div class="node">账号不可用、任一必需分 P 上传失败</div><i>→</i><div class="node">不发残缺任务。已上传的分 P 保留进度，正式投稿只补缺少的文件</div></div>
 <div class="r"><div class="node">分 P 齐全，Redis 投递成功</div><i>→</i><div class="node t">Task 先下载整场，再排队加工。Driver 无需接管或结果回执</div></div>
 <div class="r"><div class="node">入队结果不明、下载最终失败或授权过期</div><i>→</i><div class="node">记录原因，已入队任务按场次去重。不上报补传请求，不重签</div></div>
 <h3>大文件下载与原片保护</h3>
 <ul>
 <li>视频按每个分 P 的授权起点计算 24 小时下载窗口。弹幕临时地址应覆盖同一下载窗口，保留对象的桶规则须另行核对。24 小时是业务预算，平台实际有效期仍待验证。</li>
 <li>Task 下载仅带对应素材的临时授权。断线后按临时文件长度请求 Range，续写前核对 HTTP 206 和返回区间。收齐后校验长度和 SHA-256，落盘时清除授权。整场文件单次请求最长一天，单次读取超时 60 秒。</li>
-<li>Driver 在读取原片上传期间沿用场次占用保护。临时上传结束后由普通录播清理规则决定原片去留。Task 用干净原片做精彩识别和弹幕合成，任一加工流程仍需读取时不得删除原片。</li>
+<li>Driver 在读取原片上传期间沿用场次占用保护。交付结束后由普通录播清理规则决定原片去留。Task 用干净原片做精彩识别和弹幕合成，任一加工流程仍需读取时不得删除原片。</li>
 </ul>
 <h3>task 的本地进度与文件释放</h3>
 <div class="steps"><div class="node t">下载校验并落盘<small>保存可恢复输入后移除待办</small></div><i>→</i><div class="node t">精剪和投稿<small>沿用 fileStatus.json</small></div><i>→</i><div class="node t">本地完成记录落盘<small>通知独立，清理无需等待网络</small></div></div>
@@ -126,8 +119,8 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <table>
 <thead><tr><th>场景</th><th>应观察到的结果</th></tr></thead>
 <tbody>
-<tr><td>同场同时投稿和加工</td><td>正式账号只投原片，素材账号只上传完整原片、不投稿。两个账号的文件名和上传进度不混用。Task 仅向指定成片平台发布加工结果。</td></tr>
-<tr><td>素材 Cookie 缺失、过期或误配为正式账号</td><td>跳过加工，绝不使用正式账号代传临时素材。原片投稿照常。日志和 Redis 待办无登录 Cookie。</td></tr>
+<tr><td>同场同时投稿和加工</td><td>同一账号、同一原片只上传一次。投稿失败重试时复用文件标识。Task 仅向指定成片平台发布加工结果。</td></tr>
+<tr><td>缺少登录态或更换投稿账号</td><td>无法确认账号时跳过加工。不同账号不复用文件标识。日志和 Redis 待办无登录 Cookie。</td></tr>
 <tr><td>Task 离线或上传失败</td><td>普通录播继续，无视频转存 OSS、补传或回执。恢复上线不补做跳过的场次。</td></tr>
 <tr><td>多 GB 分 P 中途断开</td><td>重启后从真实偏移续传，完成后摘要与原片一致。拒绝向已有部分文件追加错误区间或 HTTP 200 全量响应。</td></tr>
 <tr><td>交付后 driver 离线</td><td>task 仅凭入队信息完成下载和投稿。未过期的弹幕仍可读取，过期后按已核实的规则回收。</td></tr>
@@ -149,6 +142,6 @@ footer{font-size:13px;padding:4px 12px;color:#476367}details{margin-top:18px}sum
 <li><a href="../sh-schedule/src/main/java/com/sh/schedule/ProcessWorkerRegistryManager.java">ProcessWorkerRegistryManager</a>、<a href="../sh-schedule/src/main/java/com/sh/schedule/StreamerRecordProcessScheduler.java">StreamerRecordProcessScheduler</a> 和 <a href="../sh-schedule/src/main/resources/META-INF/services/com.sh.schedule.registry.ProcessWorkerRegister">SPI 注册清单</a> 决定哪些任务启动。</li>
 </ul></details>
 </section>
-<footer>StreamMove · 设计与验收条件。当前工作区已改为账号隔离、整场交付和本地剪辑。统一清理调度仍为设计方案，实际运行沿用两端现有的清理入口。</footer>
+<footer>StreamMove · 设计与验收条件。当前工作区已支持原片上传复用、整场交付和本地剪辑。统一清理调度仍为设计方案，实际运行沿用两端现有的清理入口。</footer>
 </main>
 </html>

@@ -2,8 +2,12 @@ package com.sh.engine.delivery;
 
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.utils.FileStoreUtil;
-import com.sh.config.manager.CommonParamCache;
-import com.sh.config.model.config.CommonParamKey;
+import com.sh.common.constant.UploadPlatform;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.uploader.UploadedVideo;
+import com.sh.config.model.config.StreamerConfig;
+import com.sh.config.repo.StreamerRepoService;
+import com.sh.engine.processor.uploader.BiliWebUploader;
 import com.sh.engine.model.bili.BiliWebVideoUploadCommand;
 import com.sh.common.service.OssUploadService;
 import com.sh.common.delivery.RecordingJob.Asset;
@@ -13,7 +17,7 @@ import javax.annotation.Resource;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
-import org.apache.commons.lang3.StringUtils;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /** 整场视频上传到 B 站，弹幕由 OSS 生命周期回收。 */
@@ -21,45 +25,50 @@ import java.util.concurrent.TimeUnit;
 public class RecordingObjectStore {
     private static final int WINDOW_MINUTES = 24 * 60;
     @Resource private OssUploadService oss;
-    @Resource private CommonParamCache commonParamCache;
+    @Resource private BiliWebUploader biliWebUploader;
+    @Resource private StreamerRepoService streamerRepoService;
 
-    /** 整场固定使用同一份素材登录，正式通用和主播专属账号均不能用于中转。 */
-    public List<Asset> uploadVideos(List<File> videos, String streamerCookies) throws IOException, InterruptedException {
-        String cookies = commonParamCache.get(CommonParamKey.BILI_MATERIAL_COOKIES);
-        String uid = uid(cookies);
-        String common = commonParamCache.get(CommonParamKey.BILI_COOKIES);
-        if ((StringUtils.isNotBlank(common) && uid.equals(uid(common)))
-                || (StringUtils.isNotBlank(streamerCookies) && uid.equals(uid(streamerCookies)))) {
-            throw new IOException("Material and publication accounts must differ");
+    /** 上传原片时共用 B 站发布许可。已上传的分 P 没有可恢复的授权，重入时跳过交付，不重复传视频。 */
+    public List<Asset> uploadVideos(List<File> videos, StreamerConfig config) throws IOException, InterruptedException {
+        String cookies = biliWebUploader.resolveBiliCookies(config);
+        String uid = BiliWebUploader.uploadUid(cookies);
+        if (uid == null) { throw new IOException("Missing Bilibili account identity"); }
+        String platform = UploadPlatform.BILI_WEB.getType();
+        String path = videos.get(0).getParent();
+        RecordingProgress status = RecordingProgress.loadFromFile(path);
+        if (status == null || status.isFinishPost(platform) || status.getBiliWebPostedAid() != null
+                || status.getUploadInfo().containsKey(platform)) {
+            throw new IOException("Recording progress unavailable or already uploaded");
         }
-        List<Asset> assets = new ArrayList<>();
-        for (File video : videos) { assets.add(uploadVideo(video, cookies)); }
-        return assets;
-    }
-
-    /** 无法确定身份时停止临时交付，避免把不同会话误判为不同账号。 */
-    private String uid(String cookies) throws IOException {
-        String uid = null;
-        for (String field : StringUtils.defaultString(cookies).split(";")) {
-            String value = field.trim();
-            if (!value.startsWith("DedeUserID=")) { continue; }
-            if (uid != null) { throw new IOException("Ambiguous Bilibili account"); }
-            uid = StringUtils.substringAfter(value, "=");
+        File exclusive = new File(path, platform);
+        Semaphore slots = UploadPlatform.BILI_WEB.getUploadSlots();
+        if (!slots.tryAcquire()) { throw new IOException("Bilibili upload busy"); }
+        long bytes = 0;
+        try {
+            List<Asset> assets = new ArrayList<>();
+            for (File file : videos) {
+                Asset asset = describe(file);
+                asset.setDownloadExpiresAt(System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(WINDOW_MINUTES));
+                BiliWebVideoUploadCommand upload = BiliWebVideoUploadCommand.forDelivery(file, cookies);
+                UploadedVideo uploaded = upload.upload();
+                if (uploaded == null) { throw new IOException("Recording UPOS upload failed"); }
+                bytes += asset.getBytes();
+                // 逐 P 先保存投稿文件名。后续分片、弹幕或 Redis 失败不影响已完成的上传。
+                if (!new File(exclusive, file.getName()).isFile()) {
+                    status.setBiliWebUploadUid(uid);
+                    status.finishUpload(platform, file.getName(), uploaded.getServerFileName(), asset.getBytes());
+                    status.writeSelfToFile(path);
+                }
+                asset.setDownloadUrl(upload.uploadUrl());
+                asset.setUposAuth(upload.uploadAuthorization());
+                asset.validateDownload();
+                assets.add(asset);
+            }
+            return assets;
+        } finally {
+            slots.release();
+            if (bytes > 0) { streamerRepoService.updateTrafficGB(config.getName(), (float) bytes / 1024 / 1024 / 1024); }
         }
-        if (uid == null || !uid.matches("[1-9][0-9]*")) { throw new IOException("Missing Bilibili account identity"); }
-        return uid;
-    }
-
-    /** 上传后只传递下载所需的临时授权，不调用投稿接口。 */
-    private Asset uploadVideo(File file, String cookies) throws IOException, InterruptedException {
-        Asset asset = describe(file);
-        asset.setDownloadExpiresAt(System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(WINDOW_MINUTES));
-        BiliWebVideoUploadCommand upload = BiliWebVideoUploadCommand.forMaterial(file, cookies);
-        if (upload.upload() == null) { throw new IOException("Recording UPOS upload failed"); }
-        asset.setDownloadUrl(upload.uploadUrl());
-        asset.setUposAuth(upload.uploadAuthorization());
-        asset.validateDownload();
-        return asset;
     }
 
     /** 弹幕复用普通 OSS 上传和临时下载地址。 */

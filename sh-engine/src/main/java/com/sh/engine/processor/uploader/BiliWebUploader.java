@@ -68,7 +68,12 @@ public class BiliWebUploader extends Uploader {
         if (CollectionUtils.isEmpty(localVideos)) {
             return true;
         }
-        String cookies = resolveBiliCookies();
+        String cookies = resolveBiliCookies(ConfigFetcher.getStreamerInfoByName(StreamerInfoHolder.getCurStreamerName()));
+        String uid = uploadUid(cookies);
+        RecordingProgress progress = RecordingProgress.loadFromFile(recordPath);
+        if (progress.getBiliWebUploadUid() != null && !progress.getBiliWebUploadUid().equals(uid)) {
+            throw new StreamMoveException(ErrorCode.POST_WORK_ERROR, "Bilibili upload account changed");
+        }
 
         // 1. 上传视频
         List<UploadedVideo> remoteVideos = Lists.newArrayList();
@@ -91,7 +96,9 @@ public class BiliWebUploader extends Uploader {
                 throw new StreamMoveException(ErrorCode.UPLOAD_CHUNK_ERROR);
             }
 
-            saveUploadedVideo(recordPath, uploadedVideo);
+            progress.setBiliWebUploadUid(uid);
+            progress.finishUpload(getType(), localVideo.getName(), uploadedVideo.getServerFileName(), localVideo.length());
+            progress.writeSelfToFile(recordPath);
             remoteVideos.add(uploadedVideo);
 
             // 1.2 发消息
@@ -99,14 +106,13 @@ public class BiliWebUploader extends Uploader {
         }
 
         // 2. 提交作品
-        RecordingProgress fileStatus = RecordingProgress.loadFromFile(recordPath);
-        Long aid = Optional.ofNullable(fileStatus.getBiliWebPostedAid()).orElseGet(() -> {
+        Long aid = Optional.ofNullable(progress.getBiliWebPostedAid()).orElseGet(() -> {
             Long postedAid = new BiliWebWorkPostCommand(remoteVideos, recordPath, cookies).postWork();
             if (postedAid == null) {
                 throw new StreamMoveException(ErrorCode.POST_WORK_ERROR);
             }
-            fileStatus.setBiliWebPostedAid(postedAid);
-            fileStatus.writeSelfToFile(recordPath);
+            progress.setBiliWebPostedAid(postedAid);
+            progress.writeSelfToFile(recordPath);
             return postedAid;
         });
 
@@ -116,19 +122,26 @@ public class BiliWebUploader extends Uploader {
         return true;
     }
 
-    /**
-     * 主播专属 Cookie 优先；未配置时读取共享的 B 站 Cookie。
-     */
-    private String resolveBiliCookies() {
-        String streamerName = StreamerInfoHolder.getCurStreamerName();
-        StreamerConfig streamerConfig = ConfigFetcher.getStreamerInfoByName(streamerName);
-        String cookies = StringUtils.isNotBlank(streamerConfig.getCertainBiliCookies())
-                ? streamerConfig.getCertainBiliCookies() : commonParamCache.get(CommonParamKey.BILI_COOKIES);
+    /** 交付与投稿按相同顺序选择账号，配置了主播专属登录时不回退通用账号。 */
+    public String resolveBiliCookies(StreamerConfig config) {
+        String cookies = StringUtils.isNotBlank(config.getCertainBiliCookies())
+                ? config.getCertainBiliCookies() : commonParamCache.get(CommonParamKey.BILI_COOKIES);
         if (StringUtils.isBlank(cookies)) {
-            throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR,
-                    "Missing Bilibili Cookie for streamer=" + streamerName);
+            throw new StreamMoveException(ErrorCode.PRE_UPLOAD_ERROR, "Missing Bilibili login");
         }
         return cookies;
+    }
+
+    /** 提取账号 ID。无法确认 UID 时只保留原有独立投稿能力，不能共享上传记录。 */
+    public static String uploadUid(String cookies) {
+        String uid = null;
+        for (String field : cookies.split(";")) {
+            String value = field.trim();
+            if (!value.startsWith("DedeUserID=")) { continue; }
+            if (uid != null) { return null; }
+            uid = StringUtils.substringAfter(value, "=");
+        }
+        return uid != null && uid.matches("[1-9][0-9]*") ? uid : null;
     }
 
     @Override

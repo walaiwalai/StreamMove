@@ -61,6 +61,8 @@ cp init/init.json /home/admin/stream/config/init.json
 | Driver | `streammove.mode=driver`，省略时默认启用 | MySQL、`system.env.flag`、直播 API、录制账号和 `init.json` |
 | Task | `streammove.mode=task` | stream-detect、语音识别和模型服务。无需 MySQL 或 `init.json` |
 
+Driver 交付整场录像和 B 站投稿共用同一账号。优先使用主播的 `certainBiliCookies`，未设置时使用当前环境的 `biliCookies`。同一分 P 上传一次，只有配置了 `BILI_WEB` 才提交稿件。Task 仅接收下载地址和临时授权。
+
 两端各自配置 OpenList 和可选的群机器人。Driver 交付弹幕、Task 使用阿里云语音识别时还需配置 OSS。使用 Whisper 时设置 `asr.provider=whisper` 与 `asr.whisper.url`。
 
 容器启动时从挂载文件读取部署值，覆盖 `sh-start` 中的公共和角色默认配置。修改挂载文件后重启应用即可生效。修改包内配置或代码需重新构建镜像。

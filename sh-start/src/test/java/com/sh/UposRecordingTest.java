@@ -1,6 +1,21 @@
 package com.sh;
 
 import com.sh.common.delivery.RecordingJob;
+import com.sh.common.constant.UploadPlatform;
+import com.sh.common.exception.StreamMoveException;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.uploader.PublicationService;
+import com.sh.common.service.WeComBotNotifier;
+import com.sh.config.manager.StatusManager;
+import com.sh.engine.model.RecordContext;
+import com.sh.engine.processor.WorkUploadStageProcessor;
+import com.sh.config.manager.ConfigFetcher;
+import com.sh.config.model.config.StreamerConfig;
+import com.sh.config.repo.StreamerRepoService;
+import com.sh.engine.model.Streamer;
+import com.sh.engine.model.StreamerInfoHolder;
+import com.sh.engine.model.bili.BiliWebSeasonCommand;
+import com.sh.engine.processor.uploader.BiliWebUploader;
 import com.sh.engine.delivery.RecordingObjectStore;
 import com.sh.task.worker.RecordingDownloader;
 import com.alibaba.fastjson.JSON;
@@ -34,19 +49,37 @@ public class UposRecordingTest {
     private final AtomicInteger reads = new AtomicInteger();
     private final AtomicInteger merges = new AtomicInteger();
     private final byte[] video = new byte[]{1, 2, 3, 4, 5, 6};
+    private final BiliWebUploader uploader = new BiliWebUploader();
+    private final StreamerRepoService repo = mock(StreamerRepoService.class);
+    private final StreamerConfig config = StreamerConfig.builder().name("test").build();
+    private String login = "DedeUserID=123; SESSDATA=official; bili_jct=fixture;";
+    private String path;
     private File source;
     private String expectedUploadCookie;
     private OkHttpClient uploads;
     private Field interceptors;
     private Object previous;
+    private final BiliWebSeasonCommand season = mock(BiliWebSeasonCommand.class);
+    private Field configs;
+    private Object before;
+    private OkHttpClient post;
+    private Object old;
+    private final AtomicInteger posts = new AtomicInteger();
+    private final WorkUploadStageProcessor stage = new WorkUploadStageProcessor();
+    private final RecordContext context = new RecordContext();
+
     @Rule public TemporaryFolder folder = new TemporaryFolder();
 
     @Before public void setup() throws Exception {
         set(store, "oss", oss);
-        set(store, "commonParamCache", cache);
-        when(cache.get(CommonParamKey.BILI_COOKIES)).thenReturn("DedeUserID=123; SESSDATA=official");
-        when(cache.get(CommonParamKey.BILI_MATERIAL_COOKIES)).thenReturn("DedeUserID=456; SESSDATA=material");
-        source = folder.newFile("P01.mp4");
+        set(store, "biliWebUploader", uploader);
+        set(store, "streamerRepoService", repo);
+        set(uploader, "commonParamCache", cache);
+        when(cache.get(CommonParamKey.BILI_COOKIES)).thenReturn(login);
+        File directory = folder.newFolder("2026-12-22-00-00-00");
+        path = directory.getAbsolutePath();
+        new RecordingProgress().writeSelfToFile(path);
+        source = new File(directory, "P01.mp4");
         Files.write(source.toPath(), video);
         Field client = OkHttpClientUtil.class.getDeclaredField("NO_REDIRECT");
         client.setAccessible(true);
@@ -67,6 +100,11 @@ public class UposRecordingTest {
 
     @After public void restore() throws Exception {
         if (previous != null) { interceptors.set(uploads, previous); }
+        if (old != null) { interceptors.set(post, old); }
+        if (configs != null) {
+            configs.set(null, before);
+            StreamerInfoHolder.clear();
+        }
     }
 
     private Response uploadResponse(Interceptor.Chain chain) throws IOException {
@@ -74,7 +112,7 @@ public class UposRecordingTest {
         if ("member.bilibili.com".equals(request.url().host())) {
             assertEquals("/preupload", request.url().encodedPath());
             assertEquals("GET", request.method());
-            assertEquals(expectedUploadCookie == null ? "DedeUserID=456; SESSDATA=material" : expectedUploadCookie, request.header("Cookie"));
+            assertEquals(expectedUploadCookie == null ? login : expectedUploadCookie, request.header("Cookie"));
             return response(request, 200, ("{\"OK\":1,\"auth\":\"" + TEST_AUTH + "\",\"biz_id\":123,"
                     + "\"endpoint\":\"//" + ENDPOINT + "\",\"upos_uri\":\"upos://video/file.mp4\",\"chunk_size\":4}").getBytes());
         }
@@ -88,7 +126,9 @@ public class UposRecordingTest {
             int end = Integer.parseInt(request.url().queryParameter("end"));
             Buffer body = new Buffer();
             request.body().writeTo(body);
-            assertArrayEquals(Arrays.copyOfRange(video, start, end), body.readByteArray());
+            Path alternate = Paths.get(path, "BILI_WEB", source.getName());
+            byte[] expected = expectedUploadCookie != null && Files.exists(alternate) ? Files.readAllBytes(alternate) : video;
+            assertArrayEquals(Arrays.copyOfRange(expected, start, end), body.readByteArray());
             puts.incrementAndGet();
         } else {
             assertEquals("POST", request.method());
@@ -116,7 +156,7 @@ public class UposRecordingTest {
     }
 
     @Test public void uploadMergeAndReadOnlyUseTemporaryAuthorizationAfterPreupload() throws Exception {
-        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), null).get(0);
+        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), config).get(0);
         assertEquals(TEST_AUTH, asset.getUposAuth());
         assertEquals(2, puts.get());
         assertEquals(1, merges.get());
@@ -125,6 +165,11 @@ public class UposRecordingTest {
         Path target = folder.getRoot().toPath().resolve("mac/P01.mp4");
         assertTrue(downloader.download(wire, target));
         assertEquals(2, reads.get());
+        RecordingProgress status = RecordingProgress.loadFromFile(path);
+        assertTrue(status.getFinishedPlatforms().isEmpty());
+        assertNull(status.getBiliWebPostedAid());
+        assertEquals("file", status.fetchRemoteVideoName("BILI_WEB", "P01.mp4"));
+        verify(repo).updateTrafficGB("test", (float) video.length / 1024 / 1024 / 1024);
         assertArrayEquals(video, Files.readAllBytes(target));
         verifyZeroInteractions(oss);
     }
@@ -138,7 +183,7 @@ public class UposRecordingTest {
     }
 
     @Test public void expiredAndCorruptUposContentNeverBecomesAnAcceptedFile() throws Exception {
-        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), null).get(0);
+        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), config).get(0);
         Path target = folder.getRoot().toPath().resolve("mac/P01.mp4");
         long original = asset.getDownloadExpiresAt();
         asset.setDownloadExpiresAt(1);
@@ -152,7 +197,7 @@ public class UposRecordingTest {
     }
 
     @Test public void refusesCredentialsOnOtherHostsOrNonVideoAssets() throws Exception {
-        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), null).get(0);
+        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), config).get(0);
         for (String invalid : Arrays.asList("https://upos-fixture.bilivideo.com.invalid/path",
                 "https://example.org/path", "http://" + ENDPOINT + "/video", "https://" + ENDPOINT + ":8443/video")) {
             asset.setDownloadUrl(invalid);
@@ -167,9 +212,9 @@ public class UposRecordingTest {
     }
 
     @Test public void onlyDanmakuGoesToOssAndNoDeletionIsRequested() throws Exception {
-        when(cache.get(CommonParamKey.BILI_MATERIAL_COOKIES)).thenReturn(null);
-        try { store.uploadVideos(Collections.singletonList(source), null).get(0); fail("Missing login accepted"); }
-        catch (IOException expected) { verifyZeroInteractions(oss); }
+        when(cache.get(CommonParamKey.BILI_COOKIES)).thenReturn(null);
+        try { store.uploadVideos(Collections.singletonList(source), config).get(0); fail("Missing login accepted"); }
+        catch (StreamMoveException expected) { verifyZeroInteractions(oss); }
         File chat = folder.newFile(RecordingJob.DANMAKU_FILE);
         Files.write(chat.toPath(), "[]".getBytes());
         String key = "recordings/" + JOB + "/" + chat.getName();
@@ -182,17 +227,157 @@ public class UposRecordingTest {
         assertEquals(0, merges.get());
     }
 
-    @Test public void sameAccountDifferentSessionsAndMissingIdentityAreRejectedBeforePreupload() throws Exception {
-        for (String value : Arrays.asList("DedeUserID=123; SESSDATA=different", "SESSDATA=unknown", "DedeUserID=456")) {
-            when(cache.get(CommonParamKey.BILI_MATERIAL_COOKIES)).thenReturn(value);
-            try { store.uploadVideos(Collections.singletonList(source), "DedeUserID=456; SESSDATA=dedicated"); fail(); }
+    @Test public void missingOrAmbiguousAccountSkipsDeliveryWithoutExposingCookies() throws Exception {
+        for (String value : Arrays.asList("SESSDATA=unknown", "DedeUserID=456; DedeUserID=123")) {
+            config.setCertainBiliCookies(value);
+            try { store.uploadVideos(Collections.singletonList(source), config); fail(); }
             catch (IOException expected) { assertEquals(0, puts.get()); }
         }
+        verifyZeroInteractions(repo);
+    }
+
+    @Test public void busyBiliSkipsDeliveryWithoutTakingAnotherPermit() throws Exception {
+        java.util.concurrent.Semaphore slots = UploadPlatform.BILI_WEB.getUploadSlots();
+        int available = slots.drainPermits();
+        try {
+            try { store.uploadVideos(Collections.singletonList(source), config); fail(); }
+            catch (IOException expected) { assertEquals(0, puts.get()); }
+            assertEquals(0, slots.availablePermits());
+        } finally { slots.release(available); }
+        verifyZeroInteractions(repo);
+    }
+
+    @Test public void partialFailurePreservesUploadedPartAndDoesNotRepeatIt() throws Exception {
+        config.setUploadPlatforms(Collections.singletonList("BILI_WEB"));
+        File missing = new File(path, "P02.mp4");
+        for (int i = 0; i < 2; i++) {
+            try { store.uploadVideos(Arrays.asList(source, missing), config); fail(); }
+            catch (IOException expected) { assertEquals(1, merges.get()); }
+        }
+        RecordingProgress progress = RecordingProgress.loadFromFile(path);
+        assertEquals("file", progress.fetchRemoteVideoName("BILI_WEB", "P01.mp4"));
+        assertFalse(progress.isUpload("BILI_WEB", "P02.mp4"));
+        assertFalse(progress.isFinishPost("BILI_WEB"));
+        verify(repo).updateTrafficGB("test", (float) video.length / 1024 / 1024 / 1024);
+        assertEquals(2, UploadPlatform.BILI_WEB.getUploadSlots().availablePermits());
+        Files.write(missing.toPath(), video);
+        preparePublication();
+        expectedUploadCookie = login;
+        context.getProcessedRecordFiles().put(path, Arrays.asList(source, missing));
+        stage.processInternal(context);
+        assertEquals(1, posts.get());
+        assertEquals(2, merges.get());
+        assertTrue(RecordingProgress.loadFromFile(path).isUpload("BILI_WEB", missing.getName()));
+        verify(repo, times(2)).updateTrafficGB("test", (float) video.length / 1024 / 1024 / 1024);
+    }
+
+    @Test public void sameNamedPlatformVersionIsNotTheOriginal() throws Exception {
+        config.setUploadPlatforms(Collections.singletonList("BILI_WEB"));
+        Path alternate = Files.createDirectory(Paths.get(path, "BILI_WEB")).resolve("P01.mp4");
+        Files.write(alternate, new byte[]{9});
+        store.uploadVideos(Collections.singletonList(source), config);
+        assertFalse(RecordingProgress.loadFromFile(path).isUpload("BILI_WEB", "P01.mp4"));
+        preparePublication();
+        expectedUploadCookie = login;
+        stage.processInternal(context);
+        assertEquals(1, posts.get());
+        assertEquals(2, merges.get());
+        assertEquals(1, RecordingProgress.loadFromFile(path).uploadedBytes("BILI_WEB", "P01.mp4"));
+        login = "DedeUserID=456; SESSDATA=private; bili_jct=fixture;";
+        config.setCertainBiliCookies(login);
+        stage.processInternal(context);
+        assertEquals(1, posts.get());
+        assertFalse(RecordingProgress.loadFromFile(path).isFinishPost("BILI_WEB"));
+        verify(repo).updateTrafficGB("test", (float) video.length / 1024 / 1024 / 1024);
+        verify(repo).updateTrafficGB("test", 1f / 1024 / 1024 / 1024);
+    }
+
+    /** 一次合片同时供 Task 下载和正式发布，拒稿重试仍只发送投稿参数。 */
+    @Test public void sharedOriginalPostsWithoutResendingMediaAndRejectsAnotherAccount() throws Exception {
+        login = "DedeUserID=456; SESSDATA=private; bili_jct=fixture;";
+        config.setCertainBiliCookies(login);
+        config.setUploadPlatforms(Collections.singletonList("BILI_WEB"));
+        RecordingJob.Asset asset = store.uploadVideos(Collections.singletonList(source), config).get(0);
+        assertTrue(downloader.download(asset, folder.getRoot().toPath().resolve("mac/P01.mp4")));
+        String saved = new String(Files.readAllBytes(Paths.get(path, "fileStatus.json")), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(saved.contains(TEST_AUTH) || saved.contains("SESSDATA") || saved.contains(ENDPOINT));
+        assertFalse(JSON.toJSONString(asset).contains("SESSDATA"));
+        assertEquals(video.length, RecordingProgress.loadFromFile(path).uploadedBytes("BILI_WEB", "P01.mp4"));
+        preparePublication();
+        config.setCertainBiliCookies(null);
+        stage.processInternal(context);
+        assertEquals(0, posts.get());
+        assertFalse(RecordingProgress.loadFromFile(path).isFinishPost("BILI_WEB"));
+        login = "DedeUserID=456; SESSDATA=refreshed; bili_jct=fixture;";
+        config.setCertainBiliCookies(login);
+        stage.processInternal(context);
+        assertEquals(1, posts.get());
+        assertFalse(RecordingProgress.loadFromFile(path).isFinishPost("BILI_WEB"));
+        stage.processInternal(context);
+        assertTrue(RecordingProgress.loadFromFile(path).isFinishPost("BILI_WEB"));
+        stage.processInternal(context);
+        verify(repo).updateTrafficGB("test", (float) video.length / 1024 / 1024 / 1024);
+        assertEquals(2, posts.get());
+        assertEquals(2, puts.get());
+        assertEquals(1, merges.get());
+        assertEquals(Long.valueOf(42), RecordingProgress.loadFromFile(path).getBiliWebPostedAid());
+    }
+
+    @Test public void legacyPostedRecordingOnlyRetriesSeasonAndNeverReuploads() throws Exception {
+        config.setUploadPlatforms(Collections.singletonList("BILI_WEB"));
+        RecordingProgress legacy = new RecordingProgress();
+        legacy.finishUpload("BILI_WEB", source.getName(), "file", video.length);
+        legacy.setBiliWebPostedAid(42L);
+        legacy.writeSelfToFile(path);
+        preparePublication();
+        stage.processInternal(context);
+        assertTrue(RecordingProgress.loadFromFile(path).isFinishPost("BILI_WEB"));
+        verify(season).addWorkToStreamerSeason(42L, login);
+        assertEquals(0, posts.get());
+        assertEquals(0, puts.get());
+        verifyZeroInteractions(repo);
+    }
+
+    private void preparePublication() throws Exception {
+        Field field = OkHttpClientUtil.class.getDeclaredField("CLIENT");
+        field.setAccessible(true);
+        post = (OkHttpClient) field.get(null);
+        old = interceptors.get(post);
+        configs = ConfigFetcher.class.getDeclaredField("name2StreamerMap");
+        configs.setAccessible(true);
+        before = configs.get(null);
+        configs.set(null, Collections.singletonMap("test", config));
+        Streamer streamer = new Streamer();
+        streamer.setName("test");
+        StreamerInfoHolder.addStreamer(streamer);
+        interceptors.set(post, Collections.<Interceptor>singletonList(chain -> submission(chain.request())));
+        set(uploader, "biliWebSeasonCommand", season);
+        set(uploader, "weComBotNotifier", mock(WeComBotNotifier.class));
+        PublicationService service = new PublicationService();
+        set(service, "uploaders", Collections.singletonList(uploader));
+        set(stage, "publicationService", service);
+        set(stage, "streamerRepoService", repo);
+        set(stage, "statusManager", new StatusManager());
+        set(stage, "weComBotNotifier", mock(WeComBotNotifier.class));
+        context.getProcessedRecordFiles().put(path, Collections.singletonList(source));
+    }
+
+    private Response submission(Request request) throws IOException {
+        assertEquals("/x/vu/web/add/v3", request.url().encodedPath());
+        assertEquals(login, request.header("Cookie"));
+        Buffer body = new Buffer();
+        request.body().writeTo(body);
+        String payload = body.readUtf8();
+        assertFalse(payload.contains(TEST_AUTH));
+        assertEquals(context.getProcessedRecordFiles().get(path).size(), JSON.parseObject(payload).getJSONArray("videos").size());
+        assertEquals("file", JSON.parseObject(payload).getJSONArray("videos").getJSONObject(0).getString("filename"));
+        String reply = posts.incrementAndGet() == 1 ? "{\"code\":-1}" : "{\"code\":0,\"data\":{\"aid\":42}}";
+        return response(request, 200, reply.getBytes());
     }
 
     @Test public void rejectedPreuploadCannotSendVideoToOss() throws Exception {
         interceptors.set(uploads, Collections.<Interceptor>singletonList(chain -> response(chain.request(), 403, video)));
-        try { store.uploadVideos(Collections.singletonList(source), null).get(0); fail("Failed preupload accepted"); }
+        try { store.uploadVideos(Collections.singletonList(source), config).get(0); fail("Failed preupload accepted"); }
         catch (IOException | RuntimeException expected) { verifyZeroInteractions(oss); }
         assertEquals(0, puts.get());
     }

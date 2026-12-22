@@ -12,7 +12,6 @@ public enum CommonParamKey {
     OUT_API_ROOM_CHECK_PLATFORMS("outApiRoomCheckPlatforms"),
     MAX_RECORDING_COUNT("maxRecordingCount"),
     BILI_COOKIES("biliCookies"),
-    BILI_MATERIAL_COOKIES("biliMaterialCookies"),
     XHS_COOKIES("xhsCookies"),
     SOOP_COOKIES("soopCookies"),
     TAOBAO_COOKIES("taobaoCookies"),
