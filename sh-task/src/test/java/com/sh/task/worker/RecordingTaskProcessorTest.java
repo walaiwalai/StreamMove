@@ -1,6 +1,6 @@
 package com.sh.task.worker;
 
-import com.sh.task.model.RecordingTaskState;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import com.sh.common.delivery.HighlightGame;
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.delivery.PublicationPlan;
@@ -40,7 +40,6 @@ import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import java.io.*;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
@@ -73,7 +72,7 @@ public class RecordingTaskProcessorTest {
         MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
                 "color=c=blue:s=160x90:r=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                 "-t", "12", "-c:v", "libx264", "-c:a", "aac", fixture.toString());
-        root = temp.newFolder("download", ".highlight-tasks").toPath();
+        root = temp.newFolder("download").toPath();
         processor = new RecordingTaskProcessor();
         downloader = mock(RecordingDownloader.class);
         reviewer = mock(HighlightReviewer.class);
@@ -133,11 +132,11 @@ public class RecordingTaskProcessorTest {
             Files.copy(chat, (Path) call.getArgument(1));
             return true;
         }).when(downloader).download(eq(asset), any());
-        RecordingTaskState task = processor.prepare(job);
-        assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(task).getOutcome());
-        Path inputs = directory().resolve(".highlight-work/inputs");
+        processor.prepare(job);
+        assertEquals(RecordingStatus.DELIVERED, processor.process(job));
+        Path inputs = directory();
         assertTrue(RecordingDownloader.valid(job.getVideos().get(0), inputs.resolve("P01.mp4")));
-        String subtitles = new String(Files.readAllBytes(inputs.resolve("P01.mp4.ass")), StandardCharsets.UTF_8);
+        String subtitles = new String(Files.readAllBytes(inputs.resolve(".highlight-work/P01.mp4.ass")), StandardCharsets.UTF_8);
         assertTrue(subtitles.contains("hello"));
         assertFalse(subtitles.contains("next"));
         Path rendered = directory().resolve("danmaku/带弹幕-P01.mp4");
@@ -151,30 +150,31 @@ public class RecordingTaskProcessorTest {
 
     @Test public void scansDownloadedOriginalLocallyAndStopsWhenNoCandidatesAreFound() throws Exception {
         when(planner.recall(any(), anyList(), anyList(), any(), any())).thenReturn(Collections.emptyList());
-        RecordingTaskState task = processor.prepare(job);
+        processor.prepare(job);
         verifyZeroInteractions(timeline);
-        assertEquals(RecordingTaskState.Outcome.NO_HIGHLIGHT, processor.process(task).getOutcome());
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, processor.process(job));
         ArgumentCaptor<HighlightProcessContext> input = ArgumentCaptor.forClass(HighlightProcessContext.class);
         verify(timeline).scan(input.capture(), eq(HighlightGame.LOL), anyList());
-        assertEquals(directory().resolve(".highlight-work/inputs/P01.mp4").toFile(), input.getValue().getSourceVideos().get(0));
+        assertEquals(directory().resolve("P01.mp4").toFile(), input.getValue().getSourceVideos().get(0));
         verifyZeroInteractions(reviewer, merger);
     }
 
     @Test public void unavailableUposVideoEndsThisBatchWithoutEditing() throws Exception {
         doReturn(false).when(downloader).download(any(), any());
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.prepare(job).getOutcome());
-        assertFalse(Files.exists(descriptor()));
+        assertEquals(RecordingStatus.INPUT_LOST, processor.prepare(job));
+        assertEquals(RecordingStatus.INPUT_LOST, files.load(job).getRecordingStatus());
         verifyZeroInteractions(reviewer, merger);
     }
 
 
     @Test public void editingCannotDownloadAnUnpreparedJob() throws Exception {
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        try { processor.process(job); fail("Unprepared job accepted"); }
+        catch (IOException expected) { assertFalse(Files.exists(progressFile())); }
         verifyZeroInteractions(downloader, reviewer, merger);
     }
 
     @Test public void rejectsUnsafeNamesAndOccupiedDriverRecordBeforeDownload() throws Exception {
-        for (String unsafe : Arrays.asList("..", "../outside", "/outside", "a\\b", ".highlight-tasks")) {
+        for (String unsafe : Arrays.asList("..", "../outside", "/outside", "a\\b", ".hidden")) {
             job.setStreamerName(unsafe);
             try { processor.prepare(job); fail("Unsafe recording path accepted"); }
             catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("directory name")); }
@@ -194,113 +194,101 @@ public class RecordingTaskProcessorTest {
 
     @Test public void completePartialFileRemainsUsableAfterAuthorizationExpires() throws Exception {
         job.getVideos().get(0).setDownloadExpiresAt(1);
-        Path work = root.resolve(job.getJobId()).resolve(job.getRecordedAt()).resolve(".highlight-work/inputs");
+        files.begin(job);
+        Path work = directory();
         Files.copy(fixture.toPath(), Files.createDirectories(work).resolve("P01.mp4.part"));
         set(processor, "downloader", new RecordingDownloader());
-        assertNull(processor.prepare(job).getOutcome());
-        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve("P01.mp4")));
     }
 
-    @Test public void occupiedRecordingDuringDownloadKeepsStagedInputsForRetry() throws Exception {
-        Path original = directory().resolve("P01.mp4");
-        doAnswer(call -> {
-            Path target = call.getArgument(1);
-            Files.createDirectories(target.getParent());
-            Files.copy(fixture.toPath(), target);
-            Files.createDirectories(directory());
-            Files.write(original, new byte[]{1});
-            return true;
-        }).when(downloader).download(any(), any());
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try { fail("Conflict consumed request: " + processor.prepare(job).getOutcome()); }
-            catch (IOException expected) { assertArrayEquals(new byte[]{1}, Files.readAllBytes(original)); }
-        }
-        Files.delete(original);
-        Files.delete(directory());
-        files.save(processor.prepare(job));
-        assertTrue(Files.isRegularFile(descriptor()));
-        verify(downloader).download(any(), any());
+    @Test public void differentJobCannotTakeOverADownloadInProgress() throws Exception {
+        files.begin(job);
+        Path original = Files.write(directory().resolve("P01.mp4.part"), new byte[]{1});
+        job.setJobId(String.format("%064x", 2));
+        try { processor.prepare(job); fail("Conflicting request accepted"); }
+        catch (IOException expected) { assertArrayEquals(new byte[]{1}, Files.readAllBytes(original)); }
+        verifyZeroInteractions(downloader);
     }
 
-    @Test public void rechecksStreamerDirectoryAfterDownloadBeforeMovingInputs() throws Exception {
+    @Test public void rechecksStreamerDirectoryBeforeMarkingReady() throws Exception {
         Path outside = temp.newFolder("other-recording").toPath();
         doAnswer(call -> {
             Path target = call.getArgument(1);
-            Files.createDirectories(target.getParent());
             Files.copy(fixture.toPath(), target);
+            Files.move(directory().getParent(), root.resolve("moved"));
             Files.createSymbolicLink(directory().getParent(), outside);
             return true;
         }).when(downloader).download(any(), any());
-        try { processor.prepare(job); fail("Staged inputs moved through a linked directory"); }
+        try { processor.prepare(job); fail("Linked directory accepted"); }
         catch (IOException expected) { assertFalse(Files.exists(outside.resolve(job.getRecordedAt()))); }
     }
 
-    @Test public void refusesLinkedInputDirectoryBeforeDownload() throws Exception {
-        Path work = root.resolve(job.getJobId()).resolve(job.getRecordedAt()).resolve(".highlight-work");
-        Path outside = temp.newFolder("other-recording").toPath();
-        Files.createSymbolicLink(Files.createDirectories(work).resolve("inputs"), outside);
-        try { processor.prepare(job); fail("Download followed a linked input directory"); }
-        catch (IOException expected) { assertFalse(Files.exists(outside.resolve("P01.mp4"))); }
+    @Test public void refusesLinkedPartialFileBeforeDownload() throws Exception {
+        files.begin(job);
+        Files.createSymbolicLink(directory().resolve("P01.mp4.part"), fixture.toPath());
+        try { processor.prepare(job); fail("Linked input accepted"); }
+        catch (IOException expected) { assertTrue(expected.getMessage().contains("linked")); }
         verifyZeroInteractions(downloader);
     }
 
     @Test public void refusesMetadataLinkedDuringDownloadBeforeSaving() throws Exception {
-        Path staging = root.resolve(job.getJobId()).resolve(job.getRecordedAt());
         Path outside = temp.newFolder("other-recording").toPath();
         doAnswer(call -> {
-            Path target = call.getArgument(1);
-            Files.createDirectories(target.getParent());
-            Files.copy(fixture.toPath(), target);
-            Files.createSymbolicLink(staging.resolve(".record-meta"), outside);
+            Files.copy(fixture.toPath(), (Path) call.getArgument(1));
+            Files.createSymbolicLink(directory().resolve(".record-meta"), outside);
             return true;
         }).when(downloader).download(any(), any());
         try { processor.prepare(job); fail("Linked metadata accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("linked")); }
-        assertFalse(Files.exists(outside.resolve(job.getJobId() + ".json")));
-        assertFalse(Files.exists(staging.resolve("fileStatus.json")));
-        assertFalse(Files.exists(directory()));
+        assertEquals(0, outside.toFile().list().length);
+        assertEquals(RecordingStatus.DOWNLOADING, RecordingProgress.loadFromFile(directory().toString()).getRecordingStatus());
     }
 
     @Test public void refusesAnotherRecordingsMediaAsCompletedOutput() throws Exception {
-        RecordingTaskState task = processor.prepare(job);
+        processor.prepare(job);
         Files.createSymbolicLink(directory().resolve("highlight.mp4"), fixture.toPath());
-        try { processor.process(task); fail("Linked media accepted as completed output"); }
-        catch (IOException expected) { assertTrue(Files.isDirectory(directory().resolve(".highlight-work"))); }
+        try { processor.process(job); fail("Linked media accepted as completed output"); }
+        catch (IOException expected) { assertTrue(Files.isRegularFile(directory().resolve("P01.mp4"))); }
         verifyZeroInteractions(reviewer, merger);
     }
 
-    @Test public void restoresFromIndexAndExpiresOnlyTheOwnedRecording() throws Exception {
+    @Test public void restoresFromFileStatusAndExpiresOnlyTheOwnedRecording() throws Exception {
         job.setStreamerName("主播（测试）");
         job.setCreatorName("公开昵称");
-        files.save(processor.prepare(job));
-        RecordingTaskState saved = JSON.parseObject(Files.readAllBytes(files.pending().get(0)), RecordingTaskState.class);
-        files.save(processor.process(saved));
+        processor.prepare(job);
+        assertEquals(Collections.singletonList(job), files.pending());
+        assertEquals(RecordingStatus.DELIVERED, processor.process(files.pending().get(0)));
+        assertTrue(files.pending().isEmpty());
+        assertFalse(Files.exists(directory().resolve("P01.mp4")));
+        assertFalse(Files.exists(directory().resolve(".record-meta").resolve(job.getJobId() + ".json")));
         Path output = directory().resolve("highlight.mp4");
         assertEquals("孔位怎么反了，怪不得装不进去", HighlightVideoRenderer.title(output.toFile()));
         assertFalse(Files.exists(root.resolve(job.getJobId()).resolve(job.getRecordedAt())));
         Path sibling = Files.createDirectories(directory().resolveSibling("2026-12-11-00-01-00"));
         Path other = Files.write(sibling.resolve("highlight.mp4"), new byte[]{2});
-        Path original = Files.write(directory().resolve("P01.mp4"), new byte[]{1});
+        byte[] unrelated = new byte[(int) fixture.length()];
+        Path original = Files.write(directory().resolve("P01.mp4"), unrelated);
         Path cover = Files.createDirectory(directory().resolve("WECHAT_VIDEO_WEB-cover"));
         Files.write(cover.resolve("highlight#1.jpg"), new byte[]{3});
-        Path metadata = Files.write(descriptor().resolveSibling("original.json"), new byte[]{4});
+        Path metadata = Files.write(directory().resolve(".record-meta/original.json"), new byte[]{4});
         Path otherCover = Files.createDirectory(directory().resolve("DOU_YIN_WEB-cover"));
         Path image = Files.write(otherCover.resolve("P01#1.jpg"), new byte[]{5});
         files.cleanup(Collections.emptySet());
         assertTrue(Files.isRegularFile(output));
-        Files.write(descriptor(), new byte[]{'{'});
-        Method clean = RecordingTaskStorage.class.getDeclaredMethod("cleanupEntry", Path.class, String.class, long.class);
-        clean.setAccessible(true);
-        clean.invoke(files, root.resolve(job.getJobId() + ".done"), job.getJobId(), Long.MAX_VALUE);
+        ageProgress();
+        files.cleanup(Collections.singleton(job.getJobId()));
+        assertTrue(Files.isRegularFile(output));
+        files.cleanup(Collections.emptySet());
         assertFalse(Files.exists(output));
-        assertFalse(Files.exists(descriptor()));
-        assertFalse(Files.exists(descriptor().resolveSibling("edition.json")));
-        assertFalse(Files.exists(descriptor().resolveSibling("review-audit.zip")));
+        assertFalse(Files.exists(progressFile()));
+        assertFalse(Files.exists(directory().resolve(".record-meta/edition.json")));
+        assertFalse(Files.exists(directory().resolve(".record-meta/review-audit.zip")));
         assertFalse(Files.exists(cover));
-        assertFalse(files.received(job.getJobId()));
+        assertTrue(files.pending().isEmpty());
         assertArrayEquals(new byte[]{4}, Files.readAllBytes(metadata));
         assertArrayEquals(new byte[]{5}, Files.readAllBytes(image));
-        assertArrayEquals(new byte[]{1}, Files.readAllBytes(original));
+        assertArrayEquals(unrelated, Files.readAllBytes(original));
         assertArrayEquals(new byte[]{2}, Files.readAllBytes(other));
     }
 
@@ -312,38 +300,41 @@ public class RecordingTaskProcessorTest {
         verify(downloader, times(1)).download(any(), any());
     }
 
-    @Test public void missingEntireBatchReportsLossFromLocalIndexWithoutContactingRedis() throws Exception {
-        RecordingTaskState task = processor.prepare(job);
+    @Test public void missingEntireBatchDoesNotRecreateItOrContactRedis() throws Exception {
+        processor.prepare(job);
         FileUtils.deleteDirectory(directory().getParent().toFile());
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(task).getOutcome());
+        assertTrue(files.pending().isEmpty());
         assertFalse(Files.exists(directory()));
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer, merger);
     }
 
-    @Test public void lostDescriptorBeforeEditingCannotRestartIntake() throws Exception {
-        RecordingTaskState pending = processor.prepare(job);
-        Files.delete(descriptor());
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(pending).getOutcome());
+    @Test public void lostProgressBeforeEditingCannotRestartIntakeOverExistingMedia() throws Exception {
+        processor.prepare(job);
+        Files.delete(progressFile());
+        try { processor.prepare(job); fail("Recording adopted without ownership"); }
+        catch (IOException expected) { assertTrue(Files.exists(directory().resolve("P01.mp4"))); }
+        assertTrue(files.pending().isEmpty());
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer);
     }
 
     @Test public void missingPendingMediaCannotBeDownloadedAgain() throws Exception {
         processor.prepare(job);
-        Files.delete(directory().resolve(".highlight-work/inputs/P01.mp4"));
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.prepare(job).getOutcome());
+        Files.delete(directory().resolve("P01.mp4"));
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        assertEquals(RecordingStatus.INPUT_LOST, processor.process(job));
         verify(downloader, times(1)).download(any(), any());
         verifyZeroInteractions(reviewer);
     }
 
     @Test public void durableInputAndReentryDoNotRepeatEditing() throws Exception {
-        assertNull(processor.prepare(job).getOutcome());
-        assertTrue(Files.isRegularFile(descriptor()));
-        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
-        assertFalse(new String(Files.readAllBytes(descriptor())).contains("temp-token"));
-        assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(RecordingTaskState.pending(job)).getOutcome());
-        assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        assertTrue(Files.isRegularFile(progressFile()));
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve("P01.mp4")));
+        assertFalse(new String(Files.readAllBytes(progressFile())).contains("temp-token"));
+        assertEquals(RecordingStatus.DELIVERED, processor.process(job));
+        assertEquals(RecordingStatus.DELIVERED, processor.process(job));
         verify(downloader, times(1)).download(any(), any());
         verify(reviewer, times(1)).review(any(), any(), any(), argThat(context -> "neutral".equals(context.getCreator())));
         assertTrue(RecordingProgress.loadFromFile(directory().toString()).isFinishedPlugin("LOL_HL_VOD_CUT_V2"));
@@ -355,45 +346,35 @@ public class RecordingTaskProcessorTest {
     }
 
     @Test public void expiredAddressCannotInvalidateAcceptedInputsOrReplaceTheirHash() throws Exception {
-        assertNull(processor.prepare(job).getOutcome());
-        processor.process(RecordingTaskState.pending(job));
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        processor.process(job);
         job.getVideos().get(0).setDownloadUrl("https://upos-test.bilivideo.com/renewed?signature=private");
         job.getVideos().get(0).setDownloadExpiresAt(1);
-        assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.DELIVERED, processor.prepare(job));
+        assertEquals(RecordingStatus.DELIVERED, processor.process(job));
         verify(downloader, times(1)).download(any(), any());
         job.getVideos().get(0).setSha256(String.join("", Collections.nCopies(64, "f")));
-        try { processor.prepare(job); fail("replacement input accepted"); }
-        catch (IOException expected) { assertTrue(expected.getMessage().contains("identity conflicts")); }
+        byte[] before = Files.readAllBytes(progressFile());
+        assertEquals(RecordingStatus.EXPIRED, processor.prepare(job));
+        assertArrayEquals(before, Files.readAllBytes(progressFile()));
+        verify(downloader, times(1)).download(any(), any());
     }
 
-    @Test public void expiredBrokenDescriptorCannotBlockTheFollowingTasks() throws Exception {
-        RecordingTaskState task = processor.prepare(job);
-        Path descriptor = descriptor();
-        Files.write(descriptor, new byte[]{'{'});
-        Files.write(directory().resolve("highlight.mp4"), new byte[]{1});
-        Files.setLastModifiedTime(descriptor, FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)));
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(task).getOutcome());
+    @Test public void expiredAcceptedTaskKeepsItsOriginalDeadlineAfterProgressWrites() throws Exception {
+        processor.prepare(job);
+        RecordingProgress status = files.load(job);
+        status.setAcceptedAt(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(25));
+        status.writeSelfToFile(directory().toString());
+        assertEquals(RecordingStatus.EXPIRED, processor.process(job));
         verifyZeroInteractions(reviewer, merger);
-    }
-
-    @Test public void expiredAcceptedTaskDoesNotReadCorruptProcessingProgress() throws Exception {
-        Path descriptor = descriptor();
-        FileStoreUtil.saveAtomically(descriptor.toFile(), job);
-        Files.setLastModifiedTime(descriptor, FileTime.fromMillis(
-                System.currentTimeMillis() - TimeUnit.HOURS.toMillis(25)));
-        Files.write(directory().resolve("fileStatus.json"), "{broken".getBytes(StandardCharsets.UTF_8));
-        RecordingTaskState result = processor.process(RecordingTaskState.pending(job));
-        assertEquals(RecordingTaskState.Outcome.EXPIRED, result.getOutcome());
-        assertEquals("Local recording retention expired", result.getReason());
-        verifyZeroInteractions(downloader, reviewer, merger);
     }
 
     @Test public void lostInputAfterDownloadTerminatesWithoutDownloadOrRebuild() throws Exception {
         doThrow(new IOException("review service failed")).when(reviewer).review(any(), any(), any(), any());
-        assertNull(processor.prepare(job).getOutcome());
-        try { processor.process(RecordingTaskState.pending(job)); fail("review failure swallowed"); } catch (IOException expected) { }
-        Files.delete(directory().resolve(".highlight-work/inputs/P01.mp4"));
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        try { processor.process(job); fail("review failure swallowed"); } catch (IOException expected) { }
+        Files.delete(directory().resolve("P01.mp4"));
+        assertEquals(RecordingStatus.INPUT_LOST, processor.process(job));
         verify(downloader, times(1)).download(any(), any());
         verify(reviewer, times(1)).review(any(), any(), any(), any());
     }
@@ -407,7 +388,8 @@ public class RecordingTaskProcessorTest {
         try { processor.prepare(job); fail("download failure swallowed"); } catch (IOException expected) { }
         assertNull(MDC.get(HttpFileDownloader.TASK_ID));
         assertNull(MDC.get(HttpFileDownloader.STREAMER));
-        assertFalse(Files.exists(descriptor()));
+        assertEquals(RecordingStatus.DOWNLOADING, files.load(job).getRecordingStatus());
+        assertTrue(files.pending().isEmpty());
     }
 
     @Test public void intakeLogsOnlyVerifiedInputsWithoutCredentials() throws Exception {
@@ -416,7 +398,7 @@ public class RecordingTaskProcessorTest {
         logs.start();
         logger.addAppender(logs);
         try {
-            assertNull(processor.prepare(job).getOutcome());
+            assertEquals(RecordingStatus.READY, processor.prepare(job));
             assertNull(MDC.get(HttpFileDownloader.TASK_ID));
             assertNull(MDC.get(HttpFileDownloader.STREAMER));
             List<String> messages = new ArrayList<>();
@@ -438,14 +420,14 @@ public class RecordingTaskProcessorTest {
         when(headlineWriter.write(any(), anyList(), any())).thenReturn(
                 new HighlightHeadlineWriter.Headline(null, HighlightHeadlineWriter.Origin.MODEL_UNAVAILABLE, "fixture", "signature"),
                 new HighlightHeadlineWriter.Headline("孔位怎么反了，怪不得装不进去", HighlightHeadlineWriter.Origin.GENERATED, "fixture", "signature"));
-        assertNull(processor.prepare(job).getOutcome());
-        try { processor.process(RecordingTaskState.pending(job)); fail("Rejected wording committed as a deliverable"); }
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        try { processor.process(job); fail("Rejected wording committed as a deliverable"); }
         catch (StreamMoveException expected) { assertTrue(expected.getMessage().contains("headline")); }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(RecordingProgress.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
-        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve(".highlight-work/inputs/P01.mp4")));
+        assertTrue(RecordingDownloader.valid(job.getVideos().get(0), directory().resolve("P01.mp4")));
         verifyZeroInteractions(merger);
-        assertEquals(RecordingTaskState.Outcome.DELIVERED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.DELIVERED, processor.process(job));
         verify(downloader, times(1)).download(any(), any()); verify(merger, times(1)).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
     }
 
@@ -453,18 +435,21 @@ public class RecordingTaskProcessorTest {
         doAnswer(call -> {
             Files.write(((File)call.getArgument(1)).toPath(), new byte[]{1}); return false;
         }).when(merger).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
-        assertNull(processor.prepare(job).getOutcome());
-        try { processor.process(RecordingTaskState.pending(job)); fail("encoding failure swallowed"); }
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        try { processor.process(job); fail("encoding failure swallowed"); }
         catch (StreamMoveException expected) { }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(RecordingProgress.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
     }
 
     @Test public void missingCompletedOutputCannotBeRebuilt() throws Exception {
-        assertNull(processor.prepare(job).getOutcome());
-        processor.process(RecordingTaskState.pending(job));
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        processor.process(job);
+        RecordingProgress ready = files.load(job);
+        ready.setRecordingStatus(RecordingStatus.READY);
+        ready.writeSelfToFile(directory().toString());
         Files.delete(directory().resolve("highlight.mp4"));
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.INPUT_LOST, processor.process(job));
         verify(reviewer, times(1)).review(any(), any(), any(), any());
     }
 
@@ -477,13 +462,13 @@ public class RecordingTaskProcessorTest {
         when(first.getType()).thenReturn("WECHAT_VIDEO_WEB");
         when(second.getType()).thenReturn("DOU_YIN_WEB");
         set(publicationService, "uploaders", Arrays.asList(first, second));
-        assertNull(processor.prepare(job).getOutcome());
-        try { processor.process(RecordingTaskState.pending(job)); fail("publication failure swallowed"); }
+        assertEquals(RecordingStatus.READY, processor.prepare(job));
+        try { processor.process(job); fail("publication failure swallowed"); }
         catch (StreamMoveException expected) { }
         assertTrue(RecordingProgress.loadFromFile(directory().toString()).isFinishPost("WECHAT_VIDEO_WEB"));
         String title = HighlightVideoRenderer.title(directory().resolve("highlight.mp4").toFile());
         assertFalse(Files.exists(directory().resolve(".highlight-work")));
-        assertEquals(RecordingTaskState.Outcome.PUBLISHED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.PUBLISHED, processor.process(job));
         ArgumentCaptor<UploadRequest> firstRequest = ArgumentCaptor.forClass(UploadRequest.class);
         ArgumentCaptor<UploadRequest> secondRequests = ArgumentCaptor.forClass(UploadRequest.class);
         verify(first, times(1)).upload(firstRequest.capture()); verify(second, times(2)).upload(secondRequests.capture());
@@ -529,8 +514,8 @@ public class RecordingTaskProcessorTest {
         return value;
     }
 
-    private Path descriptor() { return directory().resolve(".record-meta").resolve(job.getJobId() + ".json"); }
-    private Path directory() { return root.getParent().resolve(job.getStreamerName()).resolve(job.getRecordedAt()); }
+    private Path progressFile() { return directory().resolve("fileStatus.json"); }
+    private Path directory() { return root.resolve(job.getStreamerName()).resolve(job.getRecordedAt()); }
     private void set(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true); field.set(target, value);
@@ -544,7 +529,7 @@ public class RecordingTaskProcessorTest {
             return true;
         }).when(merger).mergeWithCover(anyList(), any(), any(), any(), eq(HighlightGame.LOL));
         processor.prepare(job);
-        try { processor.process(RecordingTaskState.pending(job)); fail("Truncated deliverable accepted"); }
+        try { processor.process(job); fail("Truncated deliverable accepted"); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("duration")); }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         assertFalse(RecordingProgress.loadFromFile(directory().toString()).isFinishedPlugin(job.getGame().getPlugin()));
@@ -566,7 +551,7 @@ public class RecordingTaskProcessorTest {
         logs.start();
         logger.addAppender(logs);
         try {
-            assertEquals(RecordingTaskState.Outcome.HEADLINE_REJECTED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+            assertEquals(RecordingStatus.HEADLINE_REJECTED, processor.process(job));
             assertTrue(logs.list.stream().map(ILoggingEvent::getFormattedMessage)
                     .anyMatch(line -> line.contains("Highlight production finished") && line.contains("HEADLINE_REJECTED")
                             && line.contains(job.getJobId()) && line.contains("executionMillis")));
@@ -589,14 +574,18 @@ public class RecordingTaskProcessorTest {
         when(second.getType()).thenReturn("DOU_YIN_WEB");
         set(publicationService, "uploaders", Arrays.asList(first, second));
         processor.prepare(job);
-        try { processor.process(RecordingTaskState.pending(job)); fail("Partial failure must remain pending"); }
+        try { processor.process(job); fail("Partial failure must remain pending"); }
         catch (StreamMoveException expected) { assertTrue(expected.getMessage().contains("incomplete")); }
         verify(second).upload(any());
-        Files.setLastModifiedTime(descriptor(),
-                FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(49)));
-        assertEquals(RecordingTaskState.Outcome.PUBLISHED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        RecordingProgress retry = files.load(job);
+        retry.setAcceptedAt(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(49));
+        retry.writeSelfToFile(directory().toString());
+        assertEquals(RecordingStatus.PUBLISHED, processor.process(job));
         // 末个平台成功落盘后，若本地完成记录写入中断，重启仍应报告已发布。
-        assertEquals(RecordingTaskState.Outcome.PUBLISHED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        RecordingProgress published = files.load(job);
+        published.setRecordingStatus(RecordingStatus.READY);
+        published.writeSelfToFile(directory().toString());
+        assertEquals(RecordingStatus.PUBLISHED, processor.process(job));
         verify(first, times(2)).upload(any());
         verify(second).upload(any());
         verify(downloader).download(any(), any());
@@ -605,26 +594,36 @@ public class RecordingTaskProcessorTest {
 
     @Test public void missingPublicationProgressCannotResetAlreadyDeliveredPlatforms() throws Exception {
         processor.prepare(job);
-        processor.process(RecordingTaskState.pending(job));
-        Files.delete(directory().resolve("fileStatus.json"));
-        assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(RecordingTaskState.pending(job)).getOutcome());
-        assertFalse(Files.exists(directory().resolve("fileStatus.json")));
+        processor.process(job);
+        Files.delete(progressFile());
+        try { processor.process(job); fail("Missing progress accepted"); }
+        catch (IOException expected) { assertFalse(Files.exists(progressFile())); }
+        assertTrue(files.pending().isEmpty());
     }
 
-    @Test public void brokenProgressCannotKeepCompletedMediaPendingForever() throws Exception {
-        job.getPublication().setPlatforms(Collections.singletonList("WECHAT_VIDEO_WEB"));
+    @Test public void brokenProgressCannotOverwriteMediaOrBlockOtherRecordings() throws Exception {
         processor.prepare(job);
-        Files.write(directory().resolve("highlight.mp4"), new byte[]{1});
-        Files.setLastModifiedTime(descriptor(),
-                FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)));
-        Path progress = directory().resolve("fileStatus.json");
+        Path output = Files.write(directory().resolve("highlight.mp4"), new byte[]{1});
+        Path progress = progressFile();
         for (String invalid : Arrays.asList("{", "{\"finishedPlatforms\":null}")) {
             byte[] bytes = invalid.getBytes(StandardCharsets.UTF_8);
             Files.write(progress, bytes);
-            assertEquals(RecordingTaskState.Outcome.INPUT_LOST, processor.process(RecordingTaskState.pending(job)).getOutcome());
-            assertArrayEquals(bytes, Files.readAllBytes(progress));
+            ageProgress();
+            assertTrue(files.pending().isEmpty());
+            files.cleanup(Collections.emptySet());
+            try { processor.prepare(job); fail("Corrupt progress replaced"); }
+            catch (IOException expected) { assertArrayEquals(bytes, Files.readAllBytes(progress)); }
+            assertTrue(Files.exists(output));
         }
+        job.setRecordedAt("2026-12-12-01-02-03");
+        job.setJobId(String.format("%064x", 42));
+        processor.prepare(job);
+        assertEquals(Collections.singletonList(job), files.pending());
         verifyZeroInteractions(reviewer, merger);
+    }
+
+    private void ageProgress() throws IOException {
+        Files.setLastModifiedTime(progressFile(), FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)));
     }
 
     @Test public void expiredFailedPublicationUsesTheSnapshotAndFirstFailure() throws Exception {
@@ -635,7 +634,7 @@ public class RecordingTaskProcessorTest {
         status.failPost("WECHAT_VIDEO_WEB", System.currentTimeMillis() - TimeUnit.HOURS.toMillis(31));
         status.failPost("WECHAT_VIDEO_WEB");
         status.writeSelfToFile(directory().toString());
-        assertEquals(RecordingTaskState.Outcome.EXPIRED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        assertEquals(RecordingStatus.EXPIRED, processor.process(job));
         verifyZeroInteractions(reviewer, merger);
     }
 }

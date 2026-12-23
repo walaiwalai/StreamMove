@@ -9,7 +9,7 @@ import com.sh.common.utils.FileStoreUtil;
 import com.sh.task.highlight.analysis.SeiMediaClock;
 import com.sh.task.model.*;
 import com.sh.task.model.HighlightEvidence.InputMapping;
-import com.sh.task.model.RecordingTaskState.Outcome;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -41,15 +41,15 @@ public class HighlightProcessor {
     @Resource private HighlightCoverSelector coverSelector;
 
     /** 按游戏复核候选，合格素材沿原合成器生成一个原子提交的成片。 */
-    public Outcome process(RecordingJob job, Path directory) throws Exception {
+    public RecordingStatus process(RecordingJob job, Path directory) throws Exception {
         File target = directory.resolve(RecordingFiles.HL_VIDEO).toFile();
-        if (target.isFile()) { return Outcome.DELIVERED; }
+        if (target.isFile()) { return RecordingStatus.DELIVERED; }
         File work = directory.resolve(".highlight-work").toFile();
         List<HighlightClipReview> reviewed = new ArrayList<>();
         GameHighlightRules rules = GameHighlightRules.forGame(job.getGame(), job.getGamePlayerName());
         List<File> videos = new ArrayList<>();
         for (RecordingJob.Asset video : job.getVideos()) {
-            videos.add(new File(work, "inputs/" + video.getFilename()));
+            videos.add(directory.resolve(video.getFilename()).toFile());
         }
         HighlightProcessContext context = new HighlightProcessContext(directory.toString(), videos, work);
         long started = System.nanoTime();
@@ -60,7 +60,7 @@ public class HighlightProcessor {
         List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames, job.getGame(), job.getGamePlayerName());
         log.info("Highlight scan finished, taskId: {}, streamer: {}, candidates: {}, executionMillis: {}",
                 job.getJobId(), job.getStreamerName(), windows.size(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-        if (windows.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
+        if (windows.isEmpty()) { return RecordingStatus.NO_HIGHLIGHT; }
         started = System.nanoTime();
         log.info("Highlight review started, taskId: {}, streamer: {}", job.getJobId(), job.getStreamerName());
         HighlightContentContext content = new HighlightContentContext(job.getGame(), job.publicCreator());
@@ -74,13 +74,13 @@ public class HighlightProcessor {
     }
 
     /** 封面和媒体内标题使用同一份事实文案，标题与音视频一起校验并原子提交。 */
-    private Outcome render(RecordingJob job, Path directory, List<HighlightClipReview> ranked,
+    private RecordingStatus render(RecordingJob job, Path directory, List<HighlightClipReview> ranked,
                            HighlightContentContext content) throws Exception {
         File work = directory.resolve(".highlight-work").toFile();
         File target = directory.resolve(RecordingFiles.HL_VIDEO).toFile();
         List<VideoInterval> selected = new ArrayList<>();
         for (HighlightClipReview clip : ranked) { selected.addAll(clip.getOutputIntervals()); }
-        if (selected.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
+        if (selected.isEmpty()) { return RecordingStatus.NO_HIGHLIGHT; }
         DiskSpaceGuard.writing(directory);
         long started = System.nanoTime();
         log.info("Highlight production started, taskId: {}, streamer: {}, clips: {}",
@@ -88,8 +88,8 @@ public class HighlightProcessor {
         HighlightHeadlineWriter.Headline headline = headlineWriter.write(content, ranked, work);
         if (headline.getOrigin() == HighlightHeadlineWriter.Origin.DRAFT_REJECTED) {
             log.info("Highlight production finished, taskId: {}, streamer: {}, outcome: {}, executionMillis: {}",
-                    job.getJobId(), job.getStreamerName(), Outcome.HEADLINE_REJECTED, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-            return Outcome.HEADLINE_REJECTED;
+                    job.getJobId(), job.getStreamerName(), RecordingStatus.HEADLINE_REJECTED, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            return RecordingStatus.HEADLINE_REJECTED;
         }
         if (headline.getOrigin() != HighlightHeadlineWriter.Origin.GENERATED) {
             throw new StreamMoveException(ErrorCode.PROCESS_LATER, "Approved highlight headline is not available: " + headline.getOrigin());
@@ -116,7 +116,7 @@ public class HighlightProcessor {
         FileStoreUtil.forceDirectory(directory);
         log.info("Highlight production finished, taskId: {}, streamer: {}, bytes: {}, executionMillis: {}",
                 job.getJobId(), job.getStreamerName(), target.length(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-        return Outcome.DELIVERED;
+        return RecordingStatus.DELIVERED;
     }
 
     @Getter

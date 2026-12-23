@@ -3,12 +3,12 @@ package com.sh.common.model.storage;
 import com.alibaba.fastjson.TypeReference;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.sh.common.delivery.RecordingJob;
 import com.sh.common.utils.FileStoreUtil;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.util.Collection;
@@ -24,6 +24,18 @@ import java.util.Map;
 @NoArgsConstructor
 @Builder
 public class RecordingProgress {
+    public static final String FILE_NAME = "fileStatus.json";
+
+    /** 仅接收端填写。所有平台回写同一份进度时一并保留去授权的交付快照。 */
+    private RecordingJob recordingJob;
+    private RecordingStatus recordingStatus;
+    /** 全部输入校验完成的时间，后续插件或平台写进度不延长加工期限。 */
+    private Long acceptedAt;
+
+    public enum RecordingStatus {
+        DOWNLOADING, READY, PUBLISHED, DELIVERED, HEADLINE_REJECTED, NO_HIGHLIGHT, INPUT_LOST, EXPIRED
+    }
+
     /**
      * 直播流标题
      */
@@ -70,7 +82,7 @@ public class RecordingProgress {
      * 写到fileStatus.json
      */
     public void writeSelfToFile(String path) {
-        FileStoreUtil.saveToFile(new File(path, "fileStatus.json"), this);
+        FileStoreUtil.saveToFile(new File(path, FILE_NAME), this);
     }
 
     /**
@@ -80,7 +92,7 @@ public class RecordingProgress {
      * @return 录播文件状态
      */
     public static RecordingProgress loadFromFile(String path) {
-        return FileStoreUtil.loadFromFile(new File(path, "fileStatus.json"), new TypeReference<RecordingProgress>() {
+        return FileStoreUtil.loadFromFile(new File(path, FILE_NAME), new TypeReference<RecordingProgress>() {
         });
     }
 

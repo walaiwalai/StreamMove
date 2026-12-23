@@ -1,10 +1,11 @@
 package com.sh.task.worker;
 
-import com.sh.task.model.RecordingTaskState;
+import com.sh.common.delivery.RecordingJob;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import com.sh.task.highlight.HighlightProcessor;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONException;
-import com.sh.common.utils.FileStoreUtil;
 import com.sh.common.constant.RecordingFiles;
 import com.sh.common.constant.UploadPlatform;
 import lombok.extern.slf4j.Slf4j;
@@ -19,175 +20,186 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-/** 整场录像的本地任务目录与索引，加工和发布进度只保存在原 fileStatus.json。 */
+/** 在主播场次目录内接收、恢复和清理录像，任务归属与进度只认 fileStatus.json。 */
 @Component
 @Slf4j
 public class RecordingTaskStorage {
     private static final String COVER_FILE = FilenameUtils.getBaseName(RecordingFiles.HL_VIDEO) + "#1.jpg";
-    private static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(1);
-    @Value("${sh.video-save.path}/.highlight-tasks") private Path root;
+    static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(1);
+    private static final String PENDING_STATE = "\\.state-[0-9]+\\.pending";
+    @Value("${sh.video-save.path}") private Path root;
 
-    /** 接收完成后沿用 driver 的主播和录制时间。 */
-    Path directory(RecordingTaskState task) throws IOException {
-        task.validate(task.getJobId());
-        String name = task.getStreamerName();
-        if (name.trim().isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")) {
+    /** 只允许录像根目录下的主播名和录制时间两层路径。 */
+    Path directory(RecordingJob job) throws IOException {
+        String name = job.getStreamerName();
+        if (name.trim().isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")
+                || name.matches("(?s).*\\p{Cntrl}.*")) {
             throw new IllegalArgumentException("Invalid recording directory name");
         }
-        return checkedDirectory(root.getParent().resolve(name), task.getRecordedAt());
-    }
-
-    /** 尚未收齐的原片按任务隔离，继续复用原下载重试和过期回收。 */
-    Path staging(RecordingTaskState task) throws IOException {
-        return checkedDirectory(root.resolve(task.getJobId()), task.getRecordedAt());
-    }
-
-    /** 索引与暂存目录必须属于本机，不能沿链接读写其他任务的进度。 */
-    private void checkRoot() throws IOException {
-        if (Files.isSymbolicLink(root)) { throw new IOException("Refusing linked task index: " + root); }
-    }
-
-    /** 下载、恢复和清理均不得沿链接进入其他场次或录像根目录以外。 */
-    private Path checkedDirectory(Path parent, String recordedAt) throws IOException {
-        checkRoot();
-        Path record = parent.resolve(recordedAt);
-        if (Files.isSymbolicLink(parent) || Files.isSymbolicLink(record)
-                || Files.isSymbolicLink(record.resolve(RecordingFiles.RECORD_METADATA_DIRECTORY))
-                || Files.isSymbolicLink(record.resolve(".highlight-work"))) {
-            throw new IOException("Refusing linked recording directory: " + record);
-        }
-        if (Files.exists(parent) && !Files.isDirectory(parent)) {
-            throw new IOException("Recording parent is not a directory: " + parent);
+        Path parent = root.resolve(name);
+        Path record = parent.resolve(job.getRecordedAt());
+        if (Files.isSymbolicLink(root) || Files.isSymbolicLink(parent) || Files.isSymbolicLink(record)
+                || Files.isSymbolicLink(record.resolve(RecordingProgress.FILE_NAME))) {
+            throw new IOException("Refusing linked recording directory");
         }
         return record;
     }
 
-    /** 接收或恢复前检查本场已有文件，避免素材、进度、成片或封面通过链接读写其他场次。 */
-    Path checkedDescriptor(Path record, RecordingTaskState task) throws IOException {
-        Path input = descriptor(record, task);
-        if (Files.isDirectory(record) && (record.startsWith(root) || Files.exists(input, LinkOption.NOFOLLOW_LINKS))) {
-            try (Stream<Path> links = Files.find(record, Integer.MAX_VALUE, (file, attrs) -> attrs.isSymbolicLink())) {
-                if (links.findAny().isPresent()) { throw new IOException("Refusing linked recording content: " + record); }
-            }
-        }
-        return input;
-    }
-
-    /** 用描述文件名标明场次归属，回收不依赖 JSON 内容完好。 */
-    private Path descriptor(Path record, RecordingTaskState task) {
-        return record.resolve(RecordingFiles.RECORD_METADATA_DIRECTORY).resolve(task.getJobId() + ".json");
-    }
-
-    /** 已接收输入的保留期限从不可变描述落盘算起，不因重试延长。 */
-    boolean expired(Path accepted) throws IOException {
-        return Files.isRegularFile(accepted) && System.currentTimeMillis() - Files.getLastModifiedTime(accepted).toMillis()
-                >= RETENTION_MILLIS;
-    }
-
-    /** 成片及进度可靠提交之后精简可重建工作文件，恢复描述和发布记录留在原位置。 */
-    public void compact(Path directory) throws IOException {
-        Path base = root.getParent().toAbsolutePath().normalize();
-        Path record = directory.toAbsolutePath().normalize();
-        if (!record.startsWith(base) || record.equals(base) || Files.isSymbolicLink(record.getParent())
-                || Files.isSymbolicLink(record)) {
-            throw new IOException("Invalid local recording cleanup path");
-        }
-        Path output = record.resolve(RecordingFiles.HL_VIDEO);
-        if (!Files.isRegularFile(output, LinkOption.NOFOLLOW_LINKS) || Files.size(output) <= 0) { return; }
-        Path work = record.resolve(".highlight-work");
-        if (Files.isSymbolicLink(work)) { throw new IOException("Refusing linked recording work directory"); }
-        if (Files.exists(work)) { FileUtils.deleteDirectory(work.toFile()); }
-    }
-
-    /** 索引独立于素材目录，临时写入文件不参与调度。 */
-    List<Path> pending() throws IOException {
-        List<Path> files = new ArrayList<>();
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) { return files; }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root, "*.json")) {
-            for (Path path : entries) {
-                if (path.getFileName().toString().matches("[a-f0-9]{64}\\.json")
-                        && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                    String id = FilenameUtils.getBaseName(path.getFileName().toString());
-                    if (Files.isRegularFile(root.resolve(id + ".done"), LinkOption.NOFOLLOW_LINKS)) {
-                        Files.deleteIfExists(path);
-                    }
-                    else { files.add(path); }
+    /** 不接管普通录像、其他任务或损坏的进度。仅忽略首次原子写入中断留下的临时文件。 */
+    RecordingProgress begin(RecordingJob job) throws IOException {
+        Path record = directory(job);
+        RecordingProgress existing = Files.exists(record.resolve(RecordingProgress.FILE_NAME)) ? load(job) : null;
+        if (existing != null && existing.getRecordingStatus() != RecordingStatus.DOWNLOADING) { return existing; }
+        for (RecordingJob.Asset asset : job.assets()) { asset.validateDownload(); }
+        if (existing != null) { return existing; }
+        Files.createDirectories(record);
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(record)) {
+            for (Path entry : entries) {
+                if (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                        || !entry.getFileName().toString().matches(PENDING_STATE)) {
+                    throw new IOException("Recording directory already in use");
                 }
             }
         }
-        return files;
+        // 下载器继续使用 Redis 原始授权，磁盘从第一笔写入起只保留无凭据快照。
+        RecordingJob snapshot = JSON.parseObject(JSON.toJSONBytes(job), RecordingJob.class);
+        snapshot.clearDownloadAuthorization();
+        RecordingProgress status = new RecordingProgress();
+        status.setRecordingJob(snapshot);
+        status.setRecordingStatus(RecordingStatus.DOWNLOADING);
+        status.writeSelfToFile(record.toString());
+        return status;
     }
 
-    /** 请求移除前崩溃或 driver 重发时，已接收的批次不能回源。 */
-    boolean received(String id) throws IOException {
-        checkRoot();
-        return Files.isRegularFile(root.resolve(id + ".json"), LinkOption.NOFOLLOW_LINKS)
-                || Files.isRegularFile(root.resolve(id + ".done"), LinkOption.NOFOLLOW_LINKS);
-    }
-
-    /** 原子写入本地索引，终态移出待处理列表并保留用于去重。 */
-    void save(RecordingTaskState task) throws IOException {
-        String id = task.getJobId();
-        task.validate(id);
-        checkRoot();
-        Path target = root.resolve(id + ".json");
-        if (task.getOutcome() == null) {
-            FileStoreUtil.saveAtomically(target.toFile(), task);
-            return;
+    /** 续传、加工和写回前核对同一场次及素材，下载地址更新不改变素材身份。 */
+    RecordingProgress load(RecordingJob job) throws IOException {
+        Path record = directory(job);
+        RecordingProgress status = read(record);
+        if (status == null || !job.equals(status.getRecordingJob())) {
+            throw new IOException("Recording identity conflicts with local progress");
         }
-        FileStoreUtil.saveAtomically(root.resolve(id + ".done").toFile(), task);
-        if (Files.deleteIfExists(target)) {
-            FileStoreUtil.forceDirectory(root);
+        try (Stream<Path> links = Files.find(record, Integer.MAX_VALUE, (file, attrs) -> attrs.isSymbolicLink())) {
+            if (links.findAny().isPresent()) { throw new IOException("Refusing linked recording content"); }
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
+        }
+        return status;
+    }
+
+    /** 普通录像没有交付快照。损坏的本地状态不能被当作新的下载请求。 */
+    private RecordingProgress read(Path record) throws IOException {
+        Path file = record.resolve(RecordingProgress.FILE_NAME);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { return null; }
+        try {
+            RecordingProgress status = JSON.parseObject(Files.readAllBytes(file), RecordingProgress.class);
+            if (status == null || status.getRecordingJob() == null) { return null; }
+            RecordingJob job = status.getRecordingJob();
+            job.validate();
+            if (!directory(job).equals(record) || status.getRecordingStatus() == null
+                    || status.getFinishedPlatforms() == null || status.getFinishedPlugins() == null
+                    || status.getMetaMap() == null
+                    || (status.getRecordingStatus() == RecordingStatus.READY && status.getAcceptedAt() == null)) {
+                throw new IOException("Invalid local recording progress");
+            }
+            return status;
+        } catch (JSONException | IllegalArgumentException error) {
+            throw new IOException("Unreadable recording progress", error);
         }
     }
 
-    /** 跳过正在接收、加工或重试的批次。清理无需读取插件和发布进度。 */
-    public void cleanup(Set<String> downloading) throws IOException {
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) { return; }
-        long cutoff = System.currentTimeMillis() - RETENTION_MILLIS;
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
-            for (Path path : entries) {
-                String name = path.getFileName().toString();
-                if (Files.isSymbolicLink(path) || !name.matches("[a-f0-9]{64}(\\.done)?")) { continue; }
-                String id = FilenameUtils.getBaseName(name);
-                if (downloading.contains(id) || Files.exists(root.resolve(id + ".json"))) { continue; }
+    /** 只扫描主播和场次两层。单个坏文件不能阻塞其他场次的恢复。 */
+    private List<RecordingProgress> recordings() throws IOException {
+        List<RecordingProgress> recordings = new ArrayList<>();
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) { return recordings; }
+        try (DirectoryStream<Path> streamers = Files.newDirectoryStream(root)) {
+            for (Path streamer : streamers) {
+                if (Files.isDirectory(streamer, LinkOption.NOFOLLOW_LINKS)) { collect(streamer, recordings); }
+            }
+        }
+        return recordings;
+    }
+
+    /** 单个主播目录无法读取时，其他主播仍可恢复和清理。 */
+    private void collect(Path streamer, List<RecordingProgress> recordings) {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(streamer)) {
+            for (Path record : entries) {
+                if (!Files.isDirectory(record, LinkOption.NOFOLLOW_LINKS)) { continue; }
                 try {
-                    cleanupEntry(path, id, cutoff);
-                } catch (IOException | JSONException | IllegalArgumentException error) {
-                    log.warn("Recording cleanup deferred, jobId: {}, errorType: {}", id, error.getClass().getName());
+                    RecordingProgress status = read(record);
+                    if (status != null) { recordings.add(status); }
+                } catch (IOException error) {
+                    log.warn("Skipping unreadable recording, directory: {}, errorType: {}", record, error.getClass().getName());
                 }
             }
+        } catch (IOException | DirectoryIteratorException error) {
+            log.warn("Skipping unreadable streamer directory: {}, errorType: {}", streamer, error.getClass().getName());
         }
     }
 
-    /** 批次目录只存临时下载。场次由本地索引定位，索引独立保留一天。 */
-    private void cleanupEntry(Path path, String id, long cutoff) throws IOException {
-        if (path.getFileName().toString().equals(id)) {
-            if (oldEnough(path, cutoff)) { FileUtils.deleteDirectory(path.toFile()); }
-            return;
+    /** 只有整场输入已收齐且尚未结束的任务可加工。 */
+    List<RecordingJob> pending() throws IOException {
+        List<RecordingJob> jobs = new ArrayList<>();
+        for (RecordingProgress status : recordings()) {
+            if (status.getRecordingStatus() == RecordingStatus.READY) { jobs.add(status.getRecordingJob()); }
         }
-        RecordingTaskState task = JSON.parseObject(Files.readAllBytes(path), RecordingTaskState.class);
-        if (task == null) { throw new IOException("Empty recording task"); }
-        task.validate(id);
-        Path record = directory(task);
-        Path input = descriptor(record, task);
-        if (Files.isRegularFile(input, LinkOption.NOFOLLOW_LINKS)) {
-            if (!oldEnough(record, cutoff)) { return; }
-            removeRecording(record, input);
-        }
-        if (oldEnough(path, cutoff)) { Files.delete(path); }
+        return jobs;
     }
 
-    /** 仅回收本任务产物，同目录的普通录像与其他场次不受影响。 */
-    private void removeRecording(Path record, Path input) throws IOException {
+    /** 成片及插件进度可靠落盘后，仅移除本次下载的原片与临时工作文件。 */
+    void compact(RecordingJob job) throws IOException {
+        Path record = directory(job);
+        Path output = record.resolve(RecordingFiles.HL_VIDEO);
+        if (!Files.isRegularFile(output, LinkOption.NOFOLLOW_LINKS) || Files.size(output) == 0) { return; }
+        load(job);
+        removeInputs(record, job);
+    }
+
+    /** 只按已校验的素材清单清理，不能扫删同目录其他视频。 */
+    private void removeInputs(Path record, RecordingJob job) throws IOException {
+        for (RecordingJob.Asset asset : job.assets()) {
+            Path input = record.resolve(asset.getFilename());
+            if (RecordingDownloader.valid(asset, input)) { Files.delete(input); }
+            Files.deleteIfExists(record.resolve(asset.getFilename() + ".part"));
+        }
         FileUtils.deleteDirectory(record.resolve(".highlight-work").toFile());
-        Path danmaku = record.resolve(DanmakuRenderer.OUTPUT);
-        if (Files.isDirectory(danmaku, LinkOption.NOFOLLOW_LINKS)) {
-            try (DirectoryStream<Path> videos = Files.newDirectoryStream(danmaku, RecordingFiles.DAMAKU_FILE_PREFIX + "P*.mp4")) {
-                for (Path video : videos) { Files.delete(video); }
+    }
+
+    /** Redis 待办和未完成加工都跳过。终态文件保留一天用于去重。 */
+    void cleanup(Set<String> downloading) throws IOException {
+        long cutoff = System.currentTimeMillis() - RETENTION_MILLIS;
+        for (RecordingProgress status : recordings()) {
+            RecordingJob job = status.getRecordingJob();
+            if (downloading.contains(job.getJobId()) || status.getRecordingStatus() == RecordingStatus.READY) { continue; }
+            try {
+                Path record = directory(job);
+                Path file = record.resolve(RecordingProgress.FILE_NAME);
+                long created = Files.readAttributes(record, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                        .creationTime().toMillis();
+                boolean forget = Files.getLastModifiedTime(file).toMillis() <= cutoff;
+                if (!forget && (created <= 0 || created > cutoff)) { continue; }
+                load(job);
+                removeRecording(record, job);
+                if (forget) {
+                    Files.delete(file);
+                    deleteIfEmpty(record);
+                    log.info("Expired local recording deleted, taskId: {}, directory: {}", job.getJobId(), record);
+                }
+            } catch (IOException error) {
+                log.warn("Recording cleanup deferred, jobId: {}, errorType: {}", job.getJobId(), error.getClass().getName());
             }
-            deleteIfEmpty(danmaku);
         }
+    }
+
+    /** 媒体按场次目录期限清理，保留状态文件供重发去重。 */
+    private void removeRecording(Path record, RecordingJob job) throws IOException {
+        removeInputs(record, job);
+        Path danmaku = record.resolve(DanmakuRenderer.OUTPUT);
+        if (!job.getDanmakuTracks().isEmpty()) {
+            for (RecordingJob.Asset video : job.getVideos()) {
+                Files.deleteIfExists(danmaku.resolve(RecordingFiles.DAMAKU_FILE_PREFIX + video.getFilename()));
+            }
+        }
+        deleteIfEmpty(danmaku);
         for (UploadPlatform platform : UploadPlatform.values()) {
             if (!UploadPlatform.isHighlightOnly(platform.getType())) { continue; }
             Path cover = record.resolve(platform.getType() + "-cover");
@@ -196,25 +208,17 @@ public class RecordingTaskStorage {
             deleteIfEmpty(cover);
         }
         Files.deleteIfExists(record.resolve(RecordingFiles.HL_VIDEO));
-        Files.deleteIfExists(record.resolve("fileStatus.json"));
-        Files.deleteIfExists(input.resolveSibling(HighlightProcessor.EDITION));
-        Files.deleteIfExists(input.resolveSibling(HighlightProcessor.REVIEW_AUDIT));
-        Files.delete(input);
-        deleteIfEmpty(input.getParent());
-        deleteIfEmpty(record);
-        log.info("Expired local recording deleted, input: {}", input);
+        Path metadata = record.resolve(RecordingFiles.RECORD_METADATA_DIRECTORY);
+        Files.deleteIfExists(metadata.resolve(HighlightProcessor.EDITION));
+        Files.deleteIfExists(metadata.resolve(HighlightProcessor.REVIEW_AUDIT));
+        deleteIfEmpty(metadata);
     }
 
-    /** 只移除空目录，保留混放的普通录像、封面和其他元数据。 */
+    /** 保留混放的普通录像、封面和其他元数据。 */
     private void deleteIfEmpty(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) { return; }
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
             if (!entries.iterator().hasNext()) { Files.delete(directory); }
         }
-    }
-
-    /** 按目录或索引文件的创建时间回收，不依赖内部进度是否可解析。 */
-    private boolean oldEnough(Path job, long cutoff) throws IOException {
-        long created = Files.readAttributes(job, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).creationTime().toMillis();
-        return created > 0 && created <= cutoff;
     }
 }

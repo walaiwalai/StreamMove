@@ -1,6 +1,7 @@
 package com.sh.task.worker;
 
-import com.sh.task.model.RecordingTaskState;
+import com.sh.common.model.storage.RecordingProgress;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.delivery.RecordingJobQueue;
 import ch.qos.logback.classic.Logger;
@@ -9,7 +10,6 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.fastjson.JSON;
 import org.slf4j.LoggerFactory;
-import com.sh.common.utils.FileStoreUtil;
 import com.sh.common.service.WeComBotNotifier;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
@@ -27,6 +27,7 @@ public class RecordingTaskSchedulerTest {
     private RecordingTaskScheduler scheduler;
     private RecordingJobQueue queue;
     private RecordingTaskProcessor processor;
+    private final RecordingDownloader downloader = mock(RecordingDownloader.class);
     private final WeComBotNotifier messages = mock(WeComBotNotifier.class);
 
     private final Logger logger = (Logger) LoggerFactory.getLogger(RecordingTaskScheduler.class);
@@ -35,7 +36,13 @@ public class RecordingTaskSchedulerTest {
     @Before public void setup() throws Exception {
         appender.start();
         logger.addAppender(appender);
-        scheduler = new RecordingTaskScheduler(); queue = mock(RecordingJobQueue.class); processor = mock(RecordingTaskProcessor.class);
+        scheduler = new RecordingTaskScheduler(); queue = mock(RecordingJobQueue.class); processor = spy(new RecordingTaskProcessor());
+        for (String name : Arrays.asList("storage", "downloader")) {
+            Field field = RecordingTaskProcessor.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(processor, name.equals("storage") ? files : downloader);
+        }
+        when(downloader.download(any(), any())).thenReturn(true);
         Field root = RecordingTaskStorage.class.getDeclaredField("root");
         root.setAccessible(true);
         root.set(files, temp.getRoot().toPath());
@@ -51,19 +58,19 @@ public class RecordingTaskSchedulerTest {
 
     @Test public void anotherBatchIsPreparedWhileProcessingIsBlocked() throws Exception {
         RecordingJob first = job("a"), second = job("b");
-        files.save(RecordingTaskState.pending(first));
+        ready(first);
         when(queue.requests()).thenReturn(Collections.singletonMap(second.getJobId(), JSON.toJSONString(second)));
         CountDownLatch processing = new CountDownLatch(1), release = new CountDownLatch(1), accepted = new CountDownLatch(1);
-        when(processor.process(any())).thenAnswer(call -> {
+        doAnswer(call -> {
             processing.countDown();
             if (!release.await(5, TimeUnit.SECONDS)) { throw new AssertionError("Processing gate timed out"); }
-            return RecordingTaskState.pending(first).finish(RecordingTaskState.Outcome.DELIVERED, "test");
-        });
-        when(processor.prepare(any())).thenAnswer(call -> {
+            return finish(first, RecordingStatus.DELIVERED);
+        }).when(processor).process(any());
+        doAnswer(call -> {
             assertTrue(processing.await(3, TimeUnit.SECONDS));
             accepted.countDown();
-            return RecordingTaskState.pending(second);
-        });
+            return RecordingStatus.READY;
+        }).when(processor).prepare(any());
         try {
             tick();
             verify(queue).heartbeat();
@@ -77,13 +84,13 @@ public class RecordingTaskSchedulerTest {
 
     @Test public void failedRecordingTaskDoesNotStopTheNextPreparedTask() throws Exception {
         RecordingJob first = job("a"), second = job("b");
-        files.save(RecordingTaskState.pending(first));
-        files.save(RecordingTaskState.pending(second));
-        when(processor.process(any())).thenAnswer(call -> {
-            RecordingTaskState job = call.getArgument(0);
+        ready(first);
+        ready(second);
+        doAnswer(call -> {
+            RecordingJob job = call.getArgument(0);
             if (first.getJobId().equals(job.getJobId())) { throw new IOException("Injected processing failure"); }
-            return RecordingTaskState.pending(second).finish(RecordingTaskState.Outcome.DELIVERED, "test");
-        });
+            return finish(second, RecordingStatus.DELIVERED);
+        }).when(processor).process(any());
         tick();
         await("processing");
         await("receiving");
@@ -94,46 +101,60 @@ public class RecordingTaskSchedulerTest {
 
     @Test public void replayedRequestDoesNotRepeatDownloadOrProcessing() throws Exception {
         RecordingJob job = job("c");
-        files.save(RecordingTaskState.pending(job));
+        ready(job);
         when(queue.requests()).thenReturn(Collections.singletonMap(job.getJobId(), JSON.toJSONString(job)));
-        when(processor.process(any())).thenReturn(RecordingTaskState.pending(job).finish(RecordingTaskState.Outcome.DELIVERED, "ok"));
+        doAnswer(call -> finish(job, RecordingStatus.DELIVERED)).when(processor).process(any());
         tick();
         await("receiving");
         await("processing");
-        verify(processor, never()).prepare(any());
+        verifyZeroInteractions(downloader);
         verify(processor).process(any());
         verify(queue).remove(job.getJobId());
         tick();
         await("receiving");
         await("processing");
-        verify(processor, never()).prepare(any());
+        verifyZeroInteractions(downloader);
         verify(processor, times(1)).process(any());
     }
 
     private RecordingJob job(String digit) {
-        RecordingJob job = new RecordingJob(); job.setJobId(String.join("", Collections.nCopies(64, digit)));
-        job.setStreamerName("tester"); job.setRecordedAt("2026-12-12-00-00-00"); return job;
+        RecordingJob job = RecordingTaskFixture.job();
+        job.setJobId(String.join("", Collections.nCopies(64, digit)));
+        job.setStreamerName("tester-" + digit);
+        return job;
+    }
+
+    private void ready(RecordingJob job) throws IOException {
+        RecordingProgress progress = files.begin(job);
+        progress.setAcceptedAt(System.currentTimeMillis());
+        progress.setRecordingStatus(RecordingStatus.READY);
+        progress.writeSelfToFile(files.directory(job).toString());
+    }
+
+    private RecordingStatus finish(RecordingJob job, RecordingStatus outcome) throws IOException {
+        RecordingProgress progress = files.load(job);
+        progress.setRecordingStatus(outcome);
+        progress.writeSelfToFile(files.directory(job).toString());
+        return outcome;
     }
 
     @Test public void invalidLocalIdentityCannotStartProcessing() throws Exception {
         RecordingJob job = job("f");
-        RecordingTaskState task = RecordingTaskState.pending(job);
-        assertTrue(files.pending().isEmpty());
-        assertFalse(files.received(job.getJobId()));
-        files.save(task);
-        task.setJobId(job("a").getJobId());
-        FileStoreUtil.saveAtomically(files.pending().get(0).toFile(), task);
+        ready(job);
+        RecordingProgress progress = files.load(job);
+        progress.getRecordingJob().setStreamerName("other");
+        progress.writeSelfToFile(files.directory(job).toString());
         tick();
         await("processing");
         verify(processor, never()).process(any());
-        assertEquals(1, files.pending().size());
+        assertTrue(files.pending().isEmpty());
     }
 
     @Test public void redisAndNotificationFailuresCannotRepeatLocalWork() throws Exception {
         RecordingJob job = job("d");
-        files.save(RecordingTaskState.pending(job));
+        ready(job);
         when(queue.requests()).thenThrow(new IllegalStateException("Redis offline"));
-        when(processor.process(any())).thenReturn(RecordingTaskState.pending(job).finish(RecordingTaskState.Outcome.NO_HIGHLIGHT, "empty"));
+        doAnswer(call -> finish(job, RecordingStatus.NO_HIGHLIGHT)).when(processor).process(any());
         doThrow(new IllegalStateException("Offline")).when(messages).sendText(anyString());
         for (int poll = 0; poll < 2; poll++) {
             tick();
@@ -143,7 +164,7 @@ public class RecordingTaskSchedulerTest {
         verify(processor).process(any());
         verify(messages).sendText(anyString());
         assertTrue(files.pending().isEmpty());
-        assertTrue(files.received(job.getJobId()));
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, files.load(job).getRecordingStatus());
         assertTrue(appender.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .anyMatch(line -> line.contains(job.getJobId()) && line.contains("NO_HIGHLIGHT")));
         assertFalse(appender.list.stream().map(ILoggingEvent::getFormattedMessage)
@@ -155,8 +176,7 @@ public class RecordingTaskSchedulerTest {
         String payload = JSON.toJSONString(job);
         when(queue.requests()).thenReturn(Collections.singletonMap(job.getJobId(), payload));
         doThrow(new IllegalStateException("Lost response")).doNothing().when(queue).remove(job.getJobId());
-        when(processor.prepare(any())).thenAnswer(call -> RecordingTaskState.pending(job));
-        when(processor.process(any())).thenReturn(RecordingTaskState.pending(job).finish(RecordingTaskState.Outcome.DELIVERED, "ok"));
+        doAnswer(call -> finish(job, RecordingStatus.DELIVERED)).when(processor).process(any());
         tick();
         await("receiving");
         await("processing");
@@ -164,7 +184,7 @@ public class RecordingTaskSchedulerTest {
         await("receiving");
         await("processing");
         verify(queue, times(2)).remove(job.getJobId());
-        verify(processor, times(1)).prepare(any());
+        verify(downloader, times(1)).download(any(), any());
         verify(processor, times(1)).process(any());
     }
 
@@ -195,12 +215,11 @@ public class RecordingTaskSchedulerTest {
         pending.put(next.getJobId(), JSON.toJSONString(next));
         when(queue.requests()).thenReturn(pending);
         doThrow(new IllegalStateException("private-fixture")).when(queue).remove(id);
-        when(processor.prepare(any())).thenReturn(RecordingTaskState.pending(next)
-                .finish(RecordingTaskState.Outcome.INPUT_LOST, "Expired"));
+        when(downloader.download(any(), any())).thenReturn(false);
         tick();
         await("receiving");
         await("processing");
-        assertTrue(files.received(next.getJobId()));
+        assertEquals(RecordingStatus.INPUT_LOST, files.load(next).getRecordingStatus());
         assertTrue(files.pending().isEmpty());
         verify(queue).remove(next.getJobId());
         for (ILoggingEvent event : appender.list) {
@@ -216,9 +235,8 @@ public class RecordingTaskSchedulerTest {
 
     @Test public void lostLocalInputIsNotReportedAsSuccessfulProcessing() throws Exception {
         RecordingJob job = job("f");
-        files.save(RecordingTaskState.pending(job));
-        when(processor.process(any())).thenReturn(RecordingTaskState.pending(job)
-                .finish(RecordingTaskState.Outcome.INPUT_LOST, "Missing local video"));
+        ready(job);
+        doAnswer(call -> finish(job, RecordingStatus.INPUT_LOST)).when(processor).process(any());
         tick();
         await("processing");
         await("receiving");
@@ -230,7 +248,7 @@ public class RecordingTaskSchedulerTest {
     @Test public void failedIntakeKeepsRequestAndNeverStartsProcessing() throws Exception {
         RecordingJob job = job("e");
         when(queue.requests()).thenReturn(Collections.singletonMap(job.getJobId(), JSON.toJSONString(job)));
-        when(processor.prepare(any())).thenThrow(new IOException("Disk full"));
+        doThrow(new IOException("Disk full")).when(processor).prepare(any());
         tick();
         await("receiving");
         await("processing");

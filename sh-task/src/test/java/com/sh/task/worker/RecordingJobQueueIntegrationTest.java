@@ -1,11 +1,9 @@
 package com.sh.task.worker;
 
-import com.sh.task.model.RecordingTaskState;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.delivery.RecordingJobQueue;
-import com.sh.common.delivery.PublicationPlan;
 import com.alibaba.fastjson.JSON;
-import com.sh.common.delivery.HighlightGame;
 import com.sh.common.utils.FileStoreUtil;
 import okhttp3.Request;
 import java.net.ProtocolException;
@@ -20,7 +18,7 @@ import static org.mockito.Mockito.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import java.lang.reflect.Field;
 import java.util.*;
-import static com.sh.task.ReviewPolicyFixture.policy;
+import static com.sh.task.worker.RecordingTaskFixture.job;
 import static org.junit.Assert.*;
 
 public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
@@ -102,7 +100,7 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
 
     private void receive() throws Exception {
         RecordingTaskScheduler scheduler = new RecordingTaskScheduler();
-        set(files, "root", temp.getRoot().toPath().resolve(".highlight-tasks"));
+        set(files, "root", temp.getRoot().toPath());
         RecordingTaskProcessor processor = new RecordingTaskProcessor();
         set(processor, "storage", files);
         set(processor, "downloader", downloader);
@@ -128,8 +126,8 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         }
         receive();
         assertTrue(queue.requests().isEmpty());
-        assertTrue(files.received(large.getJobId()));
-        assertTrue(files.received(occupied.getJobId()));
+        assertEquals(RecordingStatus.EXPIRED, files.load(large).getRecordingStatus());
+        assertFalse(Files.exists(record.resolve("fileStatus.json")));
         assertTrue(files.pending().isEmpty());
         assertArrayEquals(new byte[]{1}, Files.readAllBytes(original));
         verifyZeroInteractions(downloader);
@@ -150,7 +148,7 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         verifyZeroInteractions(downloader);
     }
 
-    @Test public void expiredRequestsCannotStayBlockedByUnsafeRecordingOrStagingDirectories() throws Exception {
+    @Test public void expiredRequestsCannotStayBlockedByUnsafeRecordingDirectories() throws Exception {
         Path root = temp.getRoot().toPath();
         RecordingJob linked = job(), staging = job(), blocked = job();
         staging.setJobId(String.format("%064x", 1));
@@ -160,9 +158,8 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         Path original = Files.write(root.resolve(blocked.getStreamerName()), new byte[]{1});
         Path outside = temp.newFolder("outside").toPath();
         Files.createSymbolicLink(root.resolve(linked.getStreamerName()), outside);
-        Path work = root.resolve(".highlight-tasks").resolve(staging.getJobId())
-                .resolve(staging.getRecordedAt()).resolve(".highlight-work");
-        Files.createSymbolicLink(Files.createDirectories(work).resolve("inputs"), outside);
+        Path work = root.resolve(staging.getStreamerName()).resolve(staging.getRecordedAt());
+        Files.createSymbolicLink(Files.createDirectories(work).resolve("P01.mp4.part"), outside);
         for (RecordingJob request : Arrays.asList(linked, staging, blocked)) {
             request.getVideos().get(0).setDownloadExpiresAt(1);
             assertTrue(queue.submit(request));
@@ -175,24 +172,17 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         verifyZeroInteractions(downloader);
     }
 
-    @Test public void expiredRequestCannotReadOrWriteAnIndexThroughALink() throws Exception {
-        Path outside = temp.newFolder("outside").toPath();
-        Files.createSymbolicLink(temp.getRoot().toPath().resolve(".highlight-tasks"), outside);
+    @Test public void requestCannotReadOrWriteProgressThroughALink() throws Exception {
+        Path outside = temp.newFile("outside").toPath();
+        Files.write(outside, new byte[]{1});
         RecordingJob request = job();
-        request.getVideos().get(0).setDownloadExpiresAt(1);
+        Path record = temp.newFolder(request.getStreamerName(), request.getRecordedAt()).toPath();
+        Files.createSymbolicLink(record.resolve("fileStatus.json"), outside);
         assertTrue(queue.submit(request));
         receive();
-        assertEquals(0, outside.toFile().list().length);
         assertTrue(queue.pending(request.getJobId()));
-        Path marker = Files.write(outside.resolve(request.getJobId() + ".done"), new byte[]{1});
-        receive();
-        assertTrue(queue.pending(request.getJobId()));
-        Path index = temp.getRoot().toPath().resolve(".highlight-tasks");
-        Files.delete(index);
-        Files.createSymbolicLink(Files.createDirectory(index).resolve(marker.getFileName()), marker);
-        files.save(RecordingTaskState.pending(request));
-        assertEquals(1, files.pending().size());
-        assertArrayEquals(new byte[]{1}, Files.readAllBytes(marker));
+        assertTrue(files.pending().isEmpty());
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(outside));
         verifyZeroInteractions(downloader);
     }
 
@@ -228,14 +218,25 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         assertTrue(queue.submit(job));
         receive();
         assertTrue(queue.pending(job.getJobId()));
-        assertFalse(files.received(job.getJobId()));
+        assertEquals(RecordingStatus.DOWNLOADING, files.load(job).getRecordingStatus());
+        Path record = files.directory(job);
+        assertTrue(Files.isRegularFile(record.resolve("P01.mp4")));
+        assertEquals(2, Files.size(record.resolve("P02.mp4.part")));
+        String state = new String(Files.readAllBytes(record.resolve("fileStatus.json")));
+        assertFalse(state.contains("temp-token"));
+        assertFalse(state.contains("https://"));
         assertTrue(files.pending().isEmpty());
         receive();
         assertEquals(Arrays.asList("/P01.mp4@0", "/P02.mp4@0", "/P02.mp4@1", "/P02.mp4@2"), downloads);
         assertFalse(queue.pending(job.getJobId()));
         assertEquals(1, files.pending().size());
-        Path inputs = files.directory(RecordingTaskState.pending(job)).resolve(".highlight-work/inputs");
-        assertArrayEquals(video, Files.readAllBytes(inputs.resolve("P02.mp4")));
+        assertArrayEquals(video, Files.readAllBytes(record.resolve("P02.mp4")));
+        assertFalse(Files.exists(record.resolve("P02.mp4.part")));
+        assertTrue(queue.submit(job));
+        receive();
+        assertFalse(queue.pending(job.getJobId()));
+        assertEquals(4, downloads.size());
+        assertEquals(Collections.singletonList(job), files.pending());
     }
 
     @Test public void missingVideoLeavesNoRedisRequestOrReplyAndReplayDoesNotDownloadAgain() throws Exception {
@@ -244,7 +245,7 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
             assertTrue(queue.submit(job));
             receive();
             assertTrue(queue.requests().isEmpty());
-            assertTrue(files.received(job.getJobId()));
+            assertEquals(RecordingStatus.INPUT_LOST, files.load(job).getRecordingStatus());
             assertTrue(files.pending().isEmpty());
             for (String key : redis.keys("sm:highlights:*")) {
                 assertEquals("sm:highlights:delivery:ready", key);
@@ -264,21 +265,6 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
         RecordingJobQueue value = new RecordingJobQueue();
         set(value, "redis", redis);
         return value;
-    }
-
-    private RecordingJob job() {
-        RecordingJob job = new RecordingJob();
-        job.setJobId(String.join("", Collections.nCopies(64, "b")));
-        job.setStreamerName("neutral");
-        job.setRecordedAt("2026-12-11-00-00-00");
-        job.setGame(HighlightGame.LOL);
-        job.setReviewPolicy(policy());
-        PublicationPlan publication = new PublicationPlan(); job.setPublication(publication);
-        RecordingJob.Asset asset = new RecordingJob.Asset(); asset.setUposAuth("temp-token");
-        asset.setFilename("P01.mp4");
-        asset.setDownloadUrl("https://upos-test.bilivideo.com/P01.mp4");
-        asset.setDownloadExpiresAt(System.currentTimeMillis() + 86400000); asset.setBytes(1); asset.setSha256(job.getJobId());
-        job.setVideos(Collections.singletonList(asset)); return job;
     }
 
     private void set(Object target, String name, Object value) throws Exception {

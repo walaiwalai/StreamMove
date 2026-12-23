@@ -27,7 +27,10 @@ public class RecordingDownloader {
 
     /** 本地校验通过即可提交。不可用的素材返回 false，临时故障抛出异常以保留待办和断点。 */
     public boolean download(RecordingJob.Asset asset, Path target) throws IOException {
-        if (valid(asset, target)) { return true; }
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (valid(asset, target)) { return true; }
+            throw new IOException("Existing recording input does not match the delivery");
+        }
         Files.createDirectories(target.getParent());
         Path pending = target.resolveSibling(target.getFileName() + ".part");
         if (!valid(asset, pending)) {

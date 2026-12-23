@@ -1,6 +1,6 @@
 package com.sh.task.worker;
 
-import com.sh.task.model.RecordingTaskState;
+import com.sh.common.model.storage.RecordingProgress.RecordingStatus;
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.delivery.RecordingJobQueue;
 import com.alibaba.fastjson.JSON;
@@ -9,18 +9,15 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sh.common.utils.ExecutorPoolUtil;
 import com.sh.common.service.WeComBotNotifier;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.io.FilenameUtils;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import javax.annotation.*;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** 接收只消费跨机交付，本地加工只消费已落盘任务，两个执行槽互不等待。 */
+/** 接收只消费跨机交付，本地加工只消费已收齐的场次，两个执行槽互不等待。 */
 @Component
 @Slf4j
 public class RecordingTaskScheduler {
@@ -77,24 +74,21 @@ public class RecordingTaskScheduler {
         long started = System.nanoTime();
         String id = entry.getKey().matches("[a-f0-9]{64}") ? entry.getKey() : null;
         try {
-            RecordingTaskState task;
+            RecordingJob job;
+            RecordingStatus result;
             try {
-                RecordingJob job = JSON.parseObject(entry.getValue(), RecordingJob.class);
+                job = JSON.parseObject(entry.getValue(), RecordingJob.class);
                 if (id == null || job == null || !id.equals(job.getJobId())) {
                     throw new IllegalArgumentException("Recording job ID mismatch");
                 }
-                task = storage.received(id) ? null : processor.prepare(job);
+                result = processor.prepare(job);
             } catch (JSONException | IllegalArgumentException invalid) {
                 queue.remove(entry.getKey());
                 throw invalid;
             }
-            if (task != null) { storage.save(task); }
             queue.remove(id);
-            if (task != null) {
-                log.info("Compute task finished, type: RECORDING_DOWNLOAD, taskId: {}, streamer: {}, executionMillis: {}, outcome: {}",
-                        id, task.getStreamerName(),
-                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), task.getOutcome() == null ? "READY" : task.getOutcome());
-            }
+            log.info("Compute task finished, type: RECORDING_DOWNLOAD, taskId: {}, streamer: {}, executionMillis: {}, outcome: {}",
+                    id, job.getStreamerName(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), result);
         } catch (Exception error) {
             if (error instanceof InterruptedException) { Thread.currentThread().interrupt(); }
             // 解析与 Redis 命令异常可能回显含授权的待办原文。
@@ -106,9 +100,9 @@ public class RecordingTaskScheduler {
     /** 加工线程只处理本地未完成任务。 */
     private void process() {
         try {
-            for (Path file : storage.pending()) {
+            for (RecordingJob job : storage.pending()) {
                 if (Thread.currentThread().isInterrupted()) { return; }
-                processOne(file);
+                processOne(job);
             }
         } catch (IOException | RuntimeException error) {
             log.error("Local recording polling failed", error);
@@ -116,19 +110,15 @@ public class RecordingTaskScheduler {
     }
 
     /** 本地结果落盘后直接通知，通知失败不影响投稿进度。 */
-    private void processOne(Path file) {
-        String id = FilenameUtils.getBaseName(file.getFileName().toString());
+    private void processOne(RecordingJob job) {
+        String id = job.getJobId();
         long started = System.nanoTime();
         try {
-            RecordingTaskState task = JSON.parseObject(Files.readAllBytes(file), RecordingTaskState.class);
-            task.validate(id);
-            task = processor.process(task);
-            storage.save(task);
+            RecordingStatus result = processor.process(job);
             log.info("Compute task finished, type: RECORDING, taskId: {}, streamer: {}, executionMillis: {}, outcome: {}",
-                    id, task.getStreamerName(),
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), task.getOutcome());
+                    id, job.getStreamerName(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), result);
             try {
-                messages.sendText("整场录像任务 " + id + ": " + task.getOutcome());
+                messages.sendText("整场录像任务 " + id + ": " + result);
             } catch (RuntimeException error) {
                 log.warn("Recording notification failed, taskId: {}, errorType: {}", id, error.getClass().getName());
             }
