@@ -151,8 +151,16 @@ public class RecordingTaskProcessorTest {
     @Test public void scansDownloadedOriginalLocallyAndStopsWhenNoCandidatesAreFound() throws Exception {
         when(planner.recall(any(), anyList(), anyList(), any(), any())).thenReturn(Collections.emptyList());
         processor.prepare(job);
+        Path work = Files.createDirectories(directory().resolve(".highlight-work"));
+        Files.write(work.resolve("recall.json"), new byte[]{1});
         verifyZeroInteractions(timeline);
         assertEquals(RecordingStatus.NO_HIGHLIGHT, processor.process(job));
+        assertFalse(Files.exists(directory().resolve("P01.mp4")));
+        assertFalse(Files.exists(work));
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, files.load(job).getRecordingStatus());
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, processor.prepare(job));
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, processor.process(job));
+        verify(downloader).download(any(), any());
         ArgumentCaptor<HighlightProcessContext> input = ArgumentCaptor.forClass(HighlightProcessContext.class);
         verify(timeline).scan(input.capture(), eq(HighlightGame.LOL), anyList());
         assertEquals(directory().resolve("P01.mp4").toFile(), input.getValue().getSourceVideos().get(0));

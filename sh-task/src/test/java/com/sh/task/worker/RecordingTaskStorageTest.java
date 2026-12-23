@@ -98,6 +98,36 @@ public class RecordingTaskStorageTest {
         return files;
     }
 
+    @Test public void confirmedNoHighlightReleasesOnlyDownloadedInputsAndWork() throws Exception {
+        RecordingTaskStorage files = storage(temp.newFolder("tasks").toPath());
+        RecordingJob job = RecordingTaskFixture.job();
+        Path source = Files.write(temp.newFile().toPath(), new byte[]{1});
+        job.getVideos().get(0).setSha256(FileStoreUtil.sha256(source.toFile()));
+        RecordingProgress status = files.begin(job);
+        Path record = files.directory(job);
+        Path video = Files.copy(source, record.resolve("P01.mp4"));
+        Path work = Files.createDirectory(record.resolve(".highlight-work"));
+        Path rendered = Files.copy(source, Files.createDirectory(record.resolve("danmaku")).resolve("带弹幕-P01.mp4"));
+        Path unrelated = Files.copy(source, record.resolve("other.mp4"));
+        status.setAcceptedAt(System.currentTimeMillis());
+        status.setRecordingStatus(RecordingStatus.READY);
+        status.writeSelfToFile(record.toString());
+        files.compact(job);
+        assertTrue(Files.exists(video));
+        assertTrue(Files.exists(work));
+
+        status.finishPlugin(job.getGame().getPlugin());
+        status.setRecordingStatus(RecordingStatus.NO_HIGHLIGHT);
+        status.writeSelfToFile(record.toString());
+        files.compact(job);
+        files.compact(job);
+        assertFalse(Files.exists(video));
+        assertFalse(Files.exists(work));
+        assertTrue(Files.isRegularFile(rendered));
+        assertTrue(Files.isRegularFile(unrelated));
+        assertEquals(RecordingStatus.NO_HIGHLIGHT, files.load(job).getRecordingStatus());
+    }
+
     @Test public void compactionRequiresDeliverableAndPreservesPublicationProgress() throws Exception {
         Path root = temp.newFolder("tasks").toPath();
         RecordingTaskStorage files = storage(root);

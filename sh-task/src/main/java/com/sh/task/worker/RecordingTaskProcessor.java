@@ -40,6 +40,7 @@ public class RecordingTaskProcessor {
         RecordingProgress latest = storage.load(job);
         latest.setRecordingStatus(outcome);
         latest.writeSelfToFile(directory.toString());
+        if (outcome == RecordingStatus.NO_HIGHLIGHT) { storage.compact(job); }
         return outcome;
     }
 
@@ -82,26 +83,20 @@ public class RecordingTaskProcessor {
         if (job.getGame() == null) {
             return RecordingStatus.DELIVERED;
         }
-        if (status.isFinishedPlugin(plugin) && status.getMetaMap().containsKey(RecordingFiles.HL_VIDEO)
-                && (!output.isFile() || output.length() == 0)) {
-            return RecordingStatus.INPUT_LOST;
-        }
         if (needsEdit) {
-            if (highlights.process(job, directory) == RecordingStatus.HEADLINE_REJECTED) {
-                return RecordingStatus.HEADLINE_REJECTED;
-            }
+            RecordingStatus result = highlights.process(job, directory);
+            if (result != RecordingStatus.DELIVERED && result != RecordingStatus.NO_HIGHLIGHT) { return result; }
             status = storage.load(job);
-            if (Files.isRegularFile(directory.resolve(RecordingFiles.HL_VIDEO))) {
+            if (result == RecordingStatus.DELIVERED) {
                 status.getMetaMap().put(RecordingFiles.HL_VIDEO, new RecordingProgress.VideoMetaInfo());
             }
             status.finishPlugin(plugin);
             status.writeSelfToFile(directory.toString());
         }
-        if (!output.isFile()) {
-            return RecordingStatus.NO_HIGHLIGHT;
-        }
-        try { storage.compact(job); }
-        catch (IOException error) { log.warn("Completed recording work cleanup deferred, jobId: {}", job.getJobId(), error); }
+        // 插件已完成但未登记成片才是无精彩，登记过的成片丢失时不能清理原片。
+        if (!status.getMetaMap().containsKey(RecordingFiles.HL_VIDEO)) { return RecordingStatus.NO_HIGHLIGHT; }
+        if (!output.isFile() || output.length() == 0) { return RecordingStatus.INPUT_LOST; }
+        storage.compact(job);
         boolean publishing = !job.getPublication().getPlatforms().isEmpty();
         if (publishing) { publish(job, directory, output); }
         return publishing ? RecordingStatus.PUBLISHED : RecordingStatus.DELIVERED;

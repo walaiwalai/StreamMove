@@ -145,13 +145,20 @@ public class RecordingTaskStorage {
         return jobs;
     }
 
-    /** 成片及插件进度可靠落盘后，仅移除本次下载的原片与临时工作文件。 */
-    void compact(RecordingJob job) throws IOException {
-        Path record = directory(job);
-        Path output = record.resolve(RecordingFiles.HL_VIDEO);
-        if (!Files.isRegularFile(output, LinkOption.NOFOLLOW_LINKS) || Files.size(output) == 0) { return; }
-        load(job);
-        removeInputs(record, job);
+    /** 有可投稿成片或已落盘的无精彩结果时释放输入。清理失败留给到期清理，不影响投稿。 */
+    void compact(RecordingJob job) {
+        try {
+            RecordingProgress status = load(job);
+            Path record = directory(job);
+            Path output = record.resolve(RecordingFiles.HL_VIDEO);
+            if (status.getRecordingStatus() != RecordingStatus.NO_HIGHLIGHT
+                    && (!Files.isRegularFile(output, LinkOption.NOFOLLOW_LINKS) || Files.size(output) == 0)) {
+                return;
+            }
+            removeInputs(record, job);
+        } catch (IOException error) {
+            log.warn("Completed recording work cleanup deferred, jobId: {}", job.getJobId(), error);
+        }
     }
 
     /** 只按已校验的素材清单清理，不能扫删同目录其他视频。 */

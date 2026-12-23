@@ -81,7 +81,9 @@ Spring 启动时解析 `${变量名:默认值}`。要使用默认值请省略该
 
 Driver 交付整场录像和 B 站投稿共用同一账号。优先使用主播的 `certainBiliCookies`，未设置时使用当前环境的 `biliCookies`。同一分 P 上传一次，只有配置了 `BILI_WEB` 才提交稿件。Task 仅接收下载地址和临时授权。
 
-Task 直接将 `P01.mp4`、`P02.mp4` 和弹幕写入 `download/<主播名>/<录制时间>/`。下载中的文件带 `.part` 后缀，重启后可续传。场次的 `fileStatus.json` 保存任务、插件和各平台的进度。全部素材校验通过后才开始本地处理，重复交付会复用已有进度。成片 `highlight.mp4` 和插件进度落盘后清理原片，投稿失败时只重试未完成的平台。升级前请先让旧版 Task 完成在途任务。
+Task 直接将 `P01.mp4`、`P02.mp4` 和弹幕写入 `download/<主播名>/<录制时间>/`。下载中的文件带 `.part` 后缀，重启后可续传。场次的 `fileStatus.json` 保存任务、插件和各平台的进度。全部素材校验通过后才开始本地处理，重复交付会复用已有进度。升级前请先让旧版 Task 完成在途任务。
+
+精剪生成 `highlight.mp4` 并保存插件进度后，或初筛、精剪确认没有精彩片段并写入 `NO_HIGHLIGHT` 后，Task 立即清理下载的原片、弹幕源文件和 `.highlight-work`。保留带弹幕副本、成片和进度记录。加工异常时保留素材供重试，投稿失败时只重试未完成的平台。任务结束后，媒体按场次目录创建时间满 24 小时清理，`fileStatus.json` 从最后写入起保留 24 小时用于去重。
 
 Driver 交付弹幕及 Task 使用云端 ASR 时需要 OSS。使用 Whisper 时设置 `ASR_PROVIDER=whisper` 和 `ASR_WHISPER_URL`，可省略阿里云参数。使用阿里云时设置 `ASR_PROVIDER=aliyun`、`ASR_ALIYUN_API_KEY` 和 OSS 参数。精彩审核和选图需要 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL_NAME`。人像分割地址 `PERSON_MASK_URL` 可选。
 
