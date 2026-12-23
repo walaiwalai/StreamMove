@@ -9,6 +9,7 @@ import com.sh.task.model.GameFrameDetection.HealthBar;
 import com.sh.task.model.GameFrameDetection.HealthBars;
 import com.sh.task.model.HighlightEvidence.Frame;
 import com.sh.task.model.HighlightProcessContext;
+import com.sh.task.model.InMemoryVideoFrame;
 import com.sh.task.service.StreamDetectClient;
 import com.sh.task.highlight.analysis.SeiMediaClock;
 import org.junit.Before;
@@ -72,6 +73,42 @@ public class HighlightTimelineScannerTest {
             detection.setKillFeed(Collections.emptyList());
             return Collections.singletonList(detection);
         });
+    }
+
+    @Test public void onlyCompleteNegativeSamplesAcrossEveryPartSkipTheScan() throws Exception {
+        File last = temporary.newFile("P06.mp4");
+        List<SeiMediaClock.Source> parts = Arrays.asList(new SeiMediaClock.Source(video, 100, 0, Collections.emptyList()),
+                new SeiMediaClock.Source(last, 100, 0, Collections.emptyList()));
+        HighlightProcessContext input = new HighlightProcessContext(context.getRecordPath(),
+                Arrays.asList(video, last), context.getWorkDirectory());
+        doAnswer(call -> new InMemoryVideoFrame((int) call.getArgument(1), new byte[]{1}))
+                .when(extractor).extract(any(), anyInt(), eq("null"));
+        HighlightTimelineScanner scanner = scanner();
+        assertTrue(scanner.canSkipLolScan(input, parts));
+        verify(streamDetectClient, times(20)).hasLolChampionOrMinion(any());
+        for (int second = 5; second < 100; second += 10) {
+            verify(extractor).extract(video, second, "null");
+            verify(extractor).extract(last, second, "null");
+        }
+        doReturn(new InMemoryVideoFrame(95, new byte[]{2})).when(extractor).extract(last, 95, "null");
+        when(streamDetectClient.hasLolChampionOrMinion(new byte[]{2})).thenReturn(true);
+        assertFalse(scanner.canSkipLolScan(input, parts));
+        verify(streamDetectClient, times(40)).hasLolChampionOrMinion(any());
+        doReturn(new InMemoryVideoFrame(4, new byte[]{1})).when(extractor).extract(video, 5, "null");
+        assertFalse(scanner.canSkipLolScan(input, parts));
+        verify(streamDetectClient, times(40)).hasLolChampionOrMinion(any());
+    }
+
+    @Test public void samplingStopsOnFirstHitOrFailureAndResumesExistingScansDirectly() throws Exception {
+        HighlightTimelineScanner scanner = scanner();
+        List<SeiMediaClock.Source> parts = Collections.singletonList(new SeiMediaClock.Source(video, 26, 0, Collections.emptyList()));
+        when(streamDetectClient.hasLolChampionOrMinion(any())).thenReturn(true).thenThrow(new IllegalStateException("offline"));
+        assertFalse(scanner.canSkipLolScan(context, parts));
+        assertFalse(scanner.canSkipLolScan(context, parts));
+        assertTrue(new File(context.getWorkDirectory(), video.getName() + ".ocr.partial").mkdir());
+        assertFalse(scanner.canSkipLolScan(context, parts));
+        verify(streamDetectClient, times(2)).hasLolChampionOrMinion(any());
+        verify(extractor, times(2)).extract(video, 1, "null");
     }
 
     @Test public void retryFillsOnlyHolesAndPublishesOneSortedTimeline() throws Exception {

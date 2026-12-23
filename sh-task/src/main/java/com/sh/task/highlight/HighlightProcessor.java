@@ -1,6 +1,7 @@
 package com.sh.task.highlight;
 
 import com.sh.common.constant.RecordingFiles;
+import com.sh.common.delivery.HighlightGame;
 import com.sh.common.delivery.RecordingJob;
 import com.sh.common.exception.ErrorCode;
 import com.sh.common.exception.StreamMoveException;
@@ -56,6 +57,11 @@ public class HighlightProcessor {
         log.info("Highlight scan started, taskId: {}, streamer: {}, game: {}, parts: {}",
                 job.getJobId(), job.getStreamerName(), job.getGame(), videos.size());
         List<SeiMediaClock.Source> sources = clock.read(videos);
+        if (job.getGame() == HighlightGame.LOL && timeline.canSkipLolScan(context, sources)) {
+            log.info("Highlight scan skipped, no LOL champions or minions sampled, taskId: {}, streamer: {}, parts: {}, executionMillis: {}",
+                    job.getJobId(), job.getStreamerName(), sources.size(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            return RecordingStatus.NO_HIGHLIGHT;
+        }
         List<HighlightEvidence.Frame> frames = timeline.scan(context, job.getGame(), sources);
         List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames, job.getGame(), job.getGamePlayerName());
         log.info("Highlight scan finished, taskId: {}, streamer: {}, candidates: {}, executionMillis: {}",

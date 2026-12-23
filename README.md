@@ -86,9 +86,9 @@ Task 直接将 `P01.mp4`、`P02.mp4` 和弹幕写入 `download/<主播名>/<录�
 Driver 交付弹幕及 Task 使用云端 ASR 时需要 OSS。使用 Whisper 时设置 `ASR_PROVIDER=whisper` 和 `ASR_WHISPER_URL`，可省略阿里云参数。使用阿里云时设置 `ASR_PROVIDER=aliyun`、`ASR_ALIYUN_API_KEY` 和 OSS 参数。精彩审核和选图需要 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL_NAME`。人像分割地址 `PERSON_MASK_URL` 可选。
 
 英雄联盟、无畏契约和广告蒙层识别统一使用 FFmpeg 内存 JPEG，不为 OCR
-生成中间截图文件。英雄联盟保留 8 分钟粗锚点和 4 秒最小粒度的递归区间细化，
-利用单局 K/D/A 单调不减特征减少随机取帧与 OCR 请求；无畏契约仍使用固定容量
-内存队列和两个 OCR 消费线程。
+生成中间截图文件。英雄联盟精剪前，每个分 P 均匀抽取 10 帧，只检测战场单位。
+所有分 P 抽样均成功且都没有英雄或小兵时，跳过本场精剪。任一帧命中、抽样失败、
+分 P 不足 10 秒或已有精扫进度时，按原来的 4 秒时间桶扫描整场。短暂切换游戏可能落在抽样间隔内。
 广告遮挡仅在合成 `highlight.mp4` 时应用；`P01.mp4`、`P02.mp4` 等正常录制分片
 只作为源素材读取，不会被遮挡或改写。
 

@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class HighlightTimelineScanner {
     private static final int CACHE_VERSION = 6;
     private static final int SAMPLE_INTERVAL_SECONDS = 4;
+    private static final int LOL_SAMPLES_PER_PART = 10;
     private static final int OCR_WORKER_COUNT = 2;
     private static final int FRAME_QUEUE_CAPACITY = 8;
     private static final int PROGRESS_INTERVAL_SECONDS = 300;
@@ -61,6 +62,39 @@ public class HighlightTimelineScanner {
     private FfmpegFrameExtractor frameStreamExtractor;
     @Resource
     private StreamDetectClient streamDetectClient;
+
+    /** 每个分 P 等分取中点。已有进度、样本不足或识别失败时保留原来的整场扫描。 */
+    boolean canSkipLolScan(HighlightProcessContext context, List<SeiMediaClock.Source> sources) {
+        File work = context.getWorkDirectory();
+        for (SeiMediaClock.Source source : sources) {
+            File video = source.getVideo();
+            if (source.getDuration() < LOL_SAMPLES_PER_PART || new File(work, video.getName() + ".ocr.json").exists()
+                    || new File(work, video.getName() + ".ocr.partial").exists()) {
+                return false;
+            }
+            try {
+                if (!allSamplesNegative(source)) { return false; }
+            } catch (RuntimeException error) {
+                if (Thread.currentThread().isInterrupted()) { throw error; }
+                log.warn("LOL sampling failed, continuing full scan, recording: {}, part: {}, error: {}",
+                        context.getRecordPath(), video.getName(), error.getClass().getSimpleName());
+                return false;
+            }
+        }
+        return sources.size() == context.getSourceVideos().size();
+    }
+
+    /** 一帧命中就结束初筛。解码器回退到相邻帧时不把它当作一次独立的阴性样本。 */
+    private boolean allSamplesNegative(SeiMediaClock.Source source) {
+        for (int index = 0; index < LOL_SAMPLES_PER_PART; index++) {
+            int second = (int) ((index + 0.5) * source.getDuration() / LOL_SAMPLES_PER_PART);
+            InMemoryVideoFrame frame = frameStreamExtractor.extract(source.getVideo(), second, "null");
+            if (frame.getTimestampSeconds() != second || streamDetectClient.hasLolChampionOrMinion(frame.getJpegData())) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     /** 固定按 4 秒分桶。复用媒体时钟已读取的时长，缓存只依赖游戏和源文件。 */
     public List<Frame> scan(HighlightProcessContext context, HighlightGame game, List<SeiMediaClock.Source> sources)

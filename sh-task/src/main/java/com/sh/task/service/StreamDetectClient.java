@@ -66,6 +66,38 @@ public class StreamDetectClient {
         return result;
     }
 
+    /** 只请求战场单位。player 表示自己的英雄，防御塔和普通物体不足以确认对局。 */
+    public boolean hasLolChampionOrMinion(byte[] image) {
+        String endpoint = "/game/lol/detect?detectHud=false&detectKillFeed=false&detectUnits=true";
+        JSONObject result = JSON.parseObject(postImage(endpoint, image, "frame.jpg"));
+        JSONObject metadata = result == null ? null : result.getJSONObject("metadata");
+        if (metadata == null || !"LOL".equals(metadata.get("game")) || metadata.getIntValue("width") <= 0
+                || metadata.getIntValue("height") <= 0 || !(result.get("detectUnits") instanceof JSONArray)) {
+            throw new IllegalArgumentException("Invalid LOL scene response");
+        }
+        for (Object unit : result.getJSONArray("detectUnits")) {
+            if (!(unit instanceof JSONObject) || !(((JSONObject) unit).get("label") instanceof String)) {
+                throw new IllegalArgumentException("Invalid LOL unit");
+            }
+            switch (((JSONObject) unit).getString("label")) {
+                case "player":
+                case "champion":
+                case "ally_champion":
+                case "enemy_champion":
+                case "minion":
+                case "ally_minion":
+                case "enemy_minion":
+                    return true;
+                case "tower":
+                case "object":
+                    break;
+                default:
+                    throw new IllegalArgumentException("Unknown LOL unit");
+            }
+        }
+        return false;
+    }
+
     /** Task 从原片抽帧后直接调用本机游戏识别接口。 */
     public List<GameFrameDetection> detectFrames(HighlightGame game, List<byte[]> images) {
         if (game == null || images == null || images.isEmpty() || images.size() > MAX_GAME_FRAMES

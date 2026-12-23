@@ -20,6 +20,40 @@ import static org.junit.Assert.*;
 
 public class StreamDetectClientTest {
     @Test
+    public void lolSamplingRequiresExplicitUnitsAndDisablesHudAndKillFeed() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            StreamDetectClient service = new StreamDetectClient();
+            set(service, "host", "127.0.0.1");
+            set(service, "port", String.valueOf(server.getPort()));
+            set(service, "token", "test-token");
+            String prefix = "{'metadata':{'game':'LOL','width':1280,'height':720},'detectUnits':";
+            byte[] image = {1, 2};
+            for (String units : Arrays.asList("[]", "[{'label':'tower'},{'label':'object'}]")) {
+                server.enqueue(new MockResponse().setBody(prefix + units + "}"));
+                assertFalse(service.hasLolChampionOrMinion(image));
+            }
+            RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+            assertEquals("/game/lol/detect?detectHud=false&detectKillFeed=false&detectUnits=true", request.getPath());
+            assertEquals("Bearer test-token", request.getHeader("Authorization"));
+            for (String label : Arrays.asList("ally_champion", "enemy_minion", "player", "champion", "minion")) {
+                server.enqueue(new MockResponse().setBody(prefix + "[{'label':'tower'},{'label':'" + label + "'}]}"));
+                assertTrue(service.hasLolChampionOrMinion(image));
+            }
+            for (String body : Arrays.asList("{}", prefix + "null}", prefix + "[{}]}",
+                    prefix + "[{'label':'unknown'}]}", prefix.replace("LOL", "DELTA") + "[]}")) {
+                server.enqueue(new MockResponse().setBody(body));
+                try {
+                    service.hasLolChampionOrMinion(image);
+                    fail("Invalid scene response treated as an observation");
+                } catch (IllegalArgumentException expected) {
+                    assertTrue(expected.getMessage().contains("LOL"));
+                }
+            }
+        }
+    }
+
+    @Test
     public void malformedOcrIsNotAnEmptyObservation() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
