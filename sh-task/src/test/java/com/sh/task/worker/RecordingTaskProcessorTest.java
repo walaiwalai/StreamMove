@@ -550,25 +550,24 @@ public class RecordingTaskProcessorTest {
         verifyZeroInteractions(downloader);
     }
 
-    @Test public void rejectedDraftTerminatesWithoutPublishingOrFallingBack() throws Exception {
+    @Test public void clipFactsTitleReachesCoverMediaAndPublicationExactlyOnce() throws Exception {
+        job.getPublication().setPlatforms(Collections.singletonList("WECHAT_VIDEO_WEB"));
+        Uploader uploader = mock(Uploader.class);
+        when(uploader.getType()).thenReturn("WECHAT_VIDEO_WEB");
+        when(uploader.upload(any())).thenReturn(true);
+        set(publicationService, "uploaders", Collections.singletonList(uploader));
+        String title = "英雄联盟｜neutral｜这波拿下2次击杀";
         when(headlineWriter.write(any(), anyList(), any())).thenReturn(
-                new HighlightHeadlineWriter.Headline(null, HighlightHeadlineWriter.Origin.DRAFT_REJECTED, "fixture", "signature"));
+                new HighlightHeadlineWriter.Headline(title, HighlightHeadlineWriter.Origin.CLIP_FACTS, "fixture", "signature"));
         processor.prepare(job);
-        Logger logger = (Logger) LoggerFactory.getLogger(HighlightProcessor.class);
-        ListAppender<ILoggingEvent> logs = new ListAppender<>();
-        logs.start();
-        logger.addAppender(logs);
-        try {
-            assertEquals(RecordingStatus.HEADLINE_REJECTED, processor.process(job));
-            assertTrue(logs.list.stream().map(ILoggingEvent::getFormattedMessage)
-                    .anyMatch(line -> line.contains("Highlight production finished") && line.contains("HEADLINE_REJECTED")
-                            && line.contains(job.getJobId()) && line.contains("executionMillis")));
-        } finally {
-            logger.detachAppender(logs);
-            logs.stop();
-        }
-        assertFalse(Files.exists(directory().resolve("highlight.mp4")));
-        verifyZeroInteractions(merger);
+        assertEquals(RecordingStatus.PUBLISHED, processor.process(job));
+        assertEquals(RecordingStatus.PUBLISHED, processor.process(job));
+        verify(coverSelector).select(any(), any(), eq(title), any(), any());
+        assertEquals(title, HighlightVideoRenderer.title(directory().resolve("highlight.mp4").toFile()));
+        ArgumentCaptor<UploadRequest> sent = ArgumentCaptor.forClass(UploadRequest.class);
+        verify(uploader).upload(sent.capture());
+        assertEquals(title, sent.getValue().getMetadata().getTitle());
+        verify(headlineWriter).write(any(), anyList(), any());
     }
 
     @Test public void firstPlatformFailureDoesNotDelayOthersOrExpireFromIntakeTime() throws Exception {

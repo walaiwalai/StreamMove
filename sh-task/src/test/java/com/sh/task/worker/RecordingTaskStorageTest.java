@@ -98,6 +98,18 @@ public class RecordingTaskStorageTest {
         return files;
     }
 
+    @Test public void legacyHeadlineRejectionStaysTerminalAfterRestartAndRedelivery() throws Exception {
+        Path root = temp.newFolder("tasks").toPath();
+        RecordingTaskStorage files = storage(root);
+        RecordingJob job = RecordingTaskFixture.job();
+        RecordingProgress status = files.begin(job);
+        status.setRecordingStatus(RecordingStatus.HEADLINE_REJECTED);
+        status.writeSelfToFile(files.directory(job).toString());
+        RecordingTaskStorage restarted = storage(root);
+        assertEquals(RecordingStatus.HEADLINE_REJECTED, restarted.begin(job).getRecordingStatus());
+        assertTrue(restarted.pending().isEmpty());
+    }
+
     @Test public void confirmedNoHighlightReleasesOnlyDownloadedInputsAndWork() throws Exception {
         RecordingTaskStorage files = storage(temp.newFolder("tasks").toPath());
         RecordingJob job = RecordingTaskFixture.job();
@@ -141,7 +153,7 @@ public class RecordingTaskStorageTest {
         files.compact(job);
         assertTrue(Files.exists(record.resolve("P01.mp4")));
         Files.createDirectories(record.resolve(".highlight-work/headline"));
-        Files.write(record.resolve(".highlight-work/headline/final.json"), "{\"origin\":\"DRAFT_REJECTED\"}".getBytes(StandardCharsets.UTF_8));
+        Files.write(record.resolve(".highlight-work/headline/final.json"), "{\"origin\":\"CLIP_FACTS\"}".getBytes(StandardCharsets.UTF_8));
         new HighlightReviewCheckpoint().archiveAudits(
                 record.resolve(".highlight-work").toFile(), record.resolve(".record-meta/review-audit.zip").toFile());
         Files.write(record.resolve("highlight.mp4"), new byte[]{5});
@@ -154,7 +166,7 @@ public class RecordingTaskStorageTest {
             assertNotNull(audit.getEntry("headline/final.json"));
             assertNull(audit.getEntry("inputs/candidate.mp4"));
             try (InputStream input = audit.getInputStream(audit.getEntry("headline/final.json"))) {
-                assertTrue(IOUtils.toString(input, StandardCharsets.UTF_8).contains("DRAFT_REJECTED"));
+                assertTrue(IOUtils.toString(input, StandardCharsets.UTF_8).contains("CLIP_FACTS"));
             }
         }
     }

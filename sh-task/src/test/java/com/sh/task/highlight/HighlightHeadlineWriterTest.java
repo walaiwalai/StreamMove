@@ -38,8 +38,12 @@ public class HighlightHeadlineWriterTest {
         when(llm.chat(anyList())).thenReturn(response("{title:'这波绕后把人都骗到了，最后那一下居然没拆成',focusId:'lead/action-001'}"),
                 response("{candidates:[]}"));
         HighlightContentContext context = new HighlightContentContext(HighlightGame.VALORANT, "测试选手");
-        assertNull(writer.write(context, Collections.singletonList(clip("lead.mp4", 9)), work).getTitle());
+        assertEquals(context.title("精彩操作回放"), writer.write(context, Collections.singletonList(clip("lead.mp4", 9)), work).getTitle());
+        assertTrue(new File(work, "headline/draft-revision/validation.json").isFile());
+        verify(llm, times(2)).chat(anyList());
         assertFalse(new File(work, "headline/check/request.json").exists());
+        HighlightContentContext longName = new HighlightContentContext(HighlightGame.LOL, "12345678901234567890123");
+        assertEquals(longName.title("秀"), writer.write(longName, Collections.singletonList(clip("long.mp4", 9)), work).getTitle());
     }
 
     @Test public void unavailableModelCannotCreateAPlaceholderTitleOrReusableCheckpoint() throws Exception {
@@ -136,8 +140,8 @@ public class HighlightHeadlineWriterTest {
         when(llm.isEnabled()).thenReturn(true);
         when(llm.chat(anyList())).thenReturn(response("{\"title\":\"操作拿下三杀！\",\"focusId\":\"lead/action-001\"}"));
         HighlightHeadlineWriter.Headline result = writer.write(context(), Collections.singletonList(clip("lead.mp4", 9)), work);
-        assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED, result.getOrigin());
-        assertNull(result.getTitle()); verify(llm, times(2)).chat(anyList());
+        assertEquals(HighlightHeadlineWriter.Origin.CLIP_FACTS, result.getOrigin());
+        assertEquals(context().title("精彩操作回放"), result.getTitle()); verify(llm, times(2)).chat(anyList());
     }
     @Test public void comicTitleUsesOriginalEvidenceWithoutEchoingTheReviewersNarrativeOrForcingAKeyword() throws Exception {
         HighlightClipReview template = clip("comic.mp4", 8);
@@ -196,7 +200,7 @@ public class HighlightHeadlineWriterTest {
         verify(llm, times(2)).chat(argThat(blocks -> blocks.stream().filter(ImageContent.class::isInstance).count() == 1));
         Files.write(selected.get(0).getSource().toPath(), new byte[]{1});
         when(llm.chat(anyList())).thenReturn(response("{candidates:[]}"));
-        assertNull(writer.write(context(), selected, work).getTitle());
+        assertEquals(context().title("精彩操作回放"), writer.write(context(), selected, work).getTitle());
         verify(streamDetectClient, times(2)).recognizeBatch(anyList(), anyList());
     }
     @Test public void groundedColdDraftGetsOneEvidenceBoundRevisionWithItsActualCheckFeedback() throws Exception {
@@ -219,18 +223,17 @@ public class HighlightHeadlineWriterTest {
         verify(llm, times(4)).chat(anyList());
     }
 
-    @Test public void rejectedWordingCannotFreezeTheFallbackAsACompletedTitle() throws Exception {
+    @Test public void repeatedClaimRejectedOnRevisionCannotReturnFromTheFirstRoundOrCheckpoint() throws Exception {
         when(llm.isEnabled()).thenReturn(true);
-        when(llm.chat(anyList())).thenReturn(response("{\"title\":\"无伤操作，全身而退！\",\"focusId\":\"lead/action-001\"}"),
-                response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"grounded\":false,\"engaging\":true,\"reason\":\"no survival facts\"}"),
-                response("{\"title\":\"无伤操作，全身而退！\",\"focusId\":\"lead/action-001\"}"),
-                response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"grounded\":false,\"engaging\":true,\"reason\":\"still unsupported\"}"));
+        JSONObject draft = response("{title:'无伤操作，全身而退！',focusId:'lead/action-001'}");
+        when(llm.chat(anyList())).thenReturn(draft,
+                response("{speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['core'],grounded:true,engaging:false,reason:'ordinary action'}"),
+                draft, response("{speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['core'],grounded:false,engaging:true,reason:'no survival facts'}"));
         List<HighlightClipReview> selected = Collections.singletonList(clip("lead.mp4", 9));
-        assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED, writer.write(context(), selected, work).getOrigin());
-        doReturn(response("{\"title\":\"绕到背后，这回真没想到吧？\",\"focusId\":\"lead/action-001\"}"),
-                response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"grounded\":true,\"engaging\":true,\"reason\":\"visible operation\"}")).when(llm).chat(anyList());
-        assertEquals(HighlightHeadlineWriter.Origin.GENERATED, writer.write(context(), selected, work).getOrigin());
-        writer.write(context(), selected, work); verify(llm, times(6)).chat(anyList());
+        assertEquals(HighlightHeadlineWriter.Origin.CLIP_FACTS, writer.write(context(), selected, work).getOrigin());
+        assertEquals(context().title("精彩操作回放"), writer.write(context(), selected, work).getTitle());
+        assertEquals("CLIP_FACTS", read("headline/checkpoint.json").getString("origin"));
+        verify(llm, times(4)).chat(anyList());
     }
 
     @Before public void setup() throws Exception {
@@ -285,15 +288,20 @@ public class HighlightHeadlineWriterTest {
         verify(llm, times(4)).chat(anyList());
     }
 
-    @Test public void factuallyGroundedButColdSummaryIsRejected() throws Exception {
+    @Test public void repeatedSpeakerClaimCannotPassRevisionOrBlockDelivery() throws Exception {
         when(llm.isEnabled()).thenReturn(true);
-        when(llm.chat(anyList())).thenReturn(response("{\"title\":\"操作片段，生死未知\",\"focusId\":\"lead/action-001\"}"),
-                response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"grounded\":true,\"engaging\":false,\"reason\":\"cold fact list\"}"),
-                response("{\"title\":\"操作片段，生死未知\",\"focusId\":\"lead/action-001\"}"),
-                response("{\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"grounded\":true,\"engaging\":false,\"reason\":\"still cold\"}"));
-        HighlightHeadlineWriter.Headline headline = writer.write(context(), Collections.singletonList(clip("lead.mp4", 9)), work);
-        assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED, headline.getOrigin());
-        assertNull(headline.getTitle());
+        HighlightClipReview base = clip("lead.mp4", 9);
+        Event hit = GameHighlightRules.event("kill", "self", "part", 10, 9);
+        hit.setDeltaKills(2);
+        HighlightEvidence evidence = new HighlightEvidence(Collections.singletonList(hit), Collections.emptyList());
+        evidence.attachMedia(60, "fixture", Collections.emptyList(), Collections.emptyList());
+        HighlightClipReview lead = new HighlightClipReview(base.getSource(), base.getDecision(), evidence, base.getInputIndex(), "a");
+        JSONObject draft = response("{title:'说完安全又拿两次击杀',focusId:'lead/a'}");
+        JSONObject check = response("{speechAttribution:'CREATOR_OR_IDENTIFIED_PERSON',evidenceIds:['core'],grounded:true,"
+                + "engaging:false,hookType:'RESULT_RESTATEMENT',reason:'cold summary'}");
+        when(llm.chat(anyList())).thenReturn(draft, check, draft,
+                response("{speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['core'],grounded:true,engaging:true,reason:'reversal'}"));
+        assertEquals(context().title("这波拿下2次击杀"), writer.write(context(), Collections.singletonList(lead), work).getTitle());
         verify(llm, times(4)).chat(anyList());
     }
 
@@ -337,10 +345,12 @@ public class HighlightHeadlineWriterTest {
         HighlightClipReview scoped = new HighlightClipReview(original.getSource(), original.getDecision(), evidence,
                 original.getInputIndex(), "action-001");
         when(llm.isEnabled()).thenReturn(true);
-        when(llm.chat(anyList())).thenReturn(response("{\"title\":\"这个孔位，怎么越装越歪？\",\"focusId\":\"conversation/action-001\"}"),
-                response("{\"grounded\":true,\"engaging\":true,\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"speech-001\"],\"reason\":\"original utterance\"}"));
-        assertEquals(HighlightHeadlineWriter.Origin.GENERATED,
-                writer.write(context(), Collections.singletonList(scoped), work).getOrigin());
+        when(llm.chat(anyList())).thenReturn(response("{title:'钻头把孔位打歪了',focusId:'conversation/action-001'}"),
+                response("{grounded:true,engaging:true,speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['speech-001'],reason:'operation'}"),
+                response("{title:'孔位怎么是反的？',focusId:'conversation/action-001'}"),
+                response("{grounded:true,engaging:true,hookType:'INTERACTION',speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['speech-001'],reason:'original utterance'}"));
+        assertEquals(context().title("孔位怎么是反的？"), writer.write(context(), Collections.singletonList(scoped), work).getTitle());
+        assertFalse(read("headline/check/validation.json").getBooleanValue("sourceValidated"));
         JSONObject index = read("headline/speech-index.json"); assertEquals(1, index.size());
         assertEquals(evidence.getSpeechEvidence().get(1).getId(), index.getJSONObject("speech-001").getString("id"));
         assertFalse(read("headline/check/request.json").toJSONString().contains("OUTSIDE"));
@@ -399,27 +409,17 @@ public class HighlightHeadlineWriterTest {
         }
     }
 
-    @Test public void legitimateEmptyDraftIsAnEditorialRejectionRatherThanADependencyFailure() throws Exception {
-        when(llm.isEnabled()).thenReturn(true);
-        when(llm.chat(anyList())).thenReturn(response("{\"candidates\":[]}"));
-        assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED,
-                writer.write(context(), Collections.singletonList(clip("lead.mp4", 9)), work).getOrigin());
-        assertTrue(new File(work, "headline/draft/validation.json").isFile());
-        assertFalse(new File(work, "headline/check/request.json").exists());
-        verify(llm, times(2)).chat(anyList());
-    }
-
-    @Test public void positiveEngagementCannotOverrideAResultRestatementOrRedundantPhrase() throws Exception {
+    @Test public void verifiedFirstDraftSurvivesUnsafeRevisionButEmptyHooksDoNot() throws Exception {
         HighlightClipReview selected = clip("lead.mp4", 9);
         for (String hook : Arrays.asList("RESULT_RESTATEMENT", "REDUNDANT_PHRASE", "NONE")) {
             work = temp.newFolder(); reset(llm); when(llm.isEnabled()).thenReturn(true);
-            JSONObject draft = response("{\"title\":\"结果又是一个相同结果\",\"focusId\":\"lead/action-001\"}");
-            JSONObject check = response("{\"grounded\":true,\"engaging\":true,\"hookType\":\"" + hook + "\","
-                    + "\"speechAttribution\":\"NONE_OR_UNSPECIFIED\",\"evidenceIds\":[\"core\"],\"reason\":\"same result repeated\"}");
-            when(llm.chat(anyList())).thenReturn(draft, check, draft, check);
-            assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED,
-                    writer.write(context(), Collections.singletonList(selected), work).getOrigin());
-            verify(llm, times(4)).chat(anyList());
+            JSONObject draft = response("{title:'绕到后面才看清孔位',focusId:'lead/action-001'}");
+            JSONObject check = response("{grounded:true,engaging:false,hookType:'" + hook + "',"
+                    + "speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['core'],reason:'plain result'}");
+            when(llm.chat(anyList())).thenReturn(draft, check, response("{title:'对手血量还很健康',focusId:'lead/action-001'}"));
+            String body = "RESULT_RESTATEMENT".equals(hook) ? "绕到后面才看清孔位" : "精彩操作回放";
+            assertEquals(context().title(body), writer.write(context(), Collections.singletonList(selected), work).getTitle());
+            verify(llm, times(3)).chat(anyList());
         }
     }
 
@@ -508,7 +508,7 @@ public class HighlightHeadlineWriterTest {
         when(llm.isEnabled()).thenReturn(true);
         when(llm.chat(anyList())).thenReturn(response("{\"title\":\"残血连杀三人后稳稳拆包\",\"focusId\":\"lead/action-001\"}"),
                 response("{\"title\":\"残血也能拆包？\",\"focusId\":\"lead/action-001\"}"));
-        assertEquals(HighlightHeadlineWriter.Origin.DRAFT_REJECTED, writer.write(context(), Collections.singletonList(lead), work).getOrigin());
+        assertEquals(HighlightHeadlineWriter.Origin.CLIP_FACTS, writer.write(context(), Collections.singletonList(lead), work).getOrigin());
         JSONArray text = read("headline/draft-revision/request.json").getJSONArray("text");
         String feedback = text.getString(text.size() - 1);
         assertTrue(feedback.contains("残血"));
@@ -564,7 +564,7 @@ public class HighlightHeadlineWriterTest {
         JSONObject checkpoint = read("headline/checkpoint.json");
         checkpoint.put("title", context().title("转头偷塔又赢一局"));
         Files.write(new File(work, "headline/checkpoint.json").toPath(), checkpoint.toJSONString().getBytes(StandardCharsets.UTF_8));
-        assertNull(writer.write(context(), selected, work).getTitle());
+        assertEquals(context().title("这波拿下双杀"), writer.write(context(), selected, work).getTitle());
         for (int i = 0; i < 4; i++) { chat.get(i).setSecond(i); }
         HighlightFocus.observeReactions(evidence);
         assertNull(banner.getAudienceReaction());
@@ -617,8 +617,8 @@ public class HighlightHeadlineWriterTest {
         HighlightClipReview review = new HighlightClipReview(base.getSource(), d, evidence, base.getInputIndex(), "a");
         when(llm.isEnabled()).thenReturn(true);
         when(llm.chat(anyList())).thenReturn(response("{title:'说好的不熬夜，怎么就算早起了？',focusId:'speech-only/a'}"),
-                response("{grounded:true,engaging:true,speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['speech-001','speech-002'],reason:'source'}"));
-        assertNotNull(writer.write(context(), Collections.singletonList(review), work).getTitle());
+                response("{grounded:true,engaging:true,hookType:'INTERACTION',speechAttribution:'NONE_OR_UNSPECIFIED',evidenceIds:['speech-001','speech-002'],reason:'source'}"));
+        assertEquals(context().title("说好的不熬夜，怎么就算早起了？"), writer.write(context(), Collections.singletonList(review), work).getTitle());
         JSONObject input = read("headline/draft/request.json");
         assertTrue(input.getJSONObject("inputIndex").isEmpty());
         assertFalse(input.toJSONString().contains("无关广告"));

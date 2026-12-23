@@ -92,14 +92,11 @@ public class HighlightProcessor {
         log.info("Highlight production started, taskId: {}, streamer: {}, clips: {}",
                 job.getJobId(), job.getStreamerName(), ranked.size());
         HighlightHeadlineWriter.Headline headline = headlineWriter.write(content, ranked, work);
-        if (headline.getOrigin() == HighlightHeadlineWriter.Origin.DRAFT_REJECTED) {
-            log.info("Highlight production finished, taskId: {}, streamer: {}, outcome: {}, executionMillis: {}",
-                    job.getJobId(), job.getStreamerName(), RecordingStatus.HEADLINE_REJECTED, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-            return RecordingStatus.HEADLINE_REJECTED;
-        }
-        if (headline.getOrigin() != HighlightHeadlineWriter.Origin.GENERATED) {
+        if (!headline.usable()) {
             throw new StreamMoveException(ErrorCode.PROCESS_LATER, "Approved highlight headline is not available: " + headline.getOrigin());
         }
+        log.info("Highlight title ready, taskId: {}, streamer: {}, origin: {}",
+                job.getJobId(), job.getStreamerName(), headline.getOrigin());
         String title = headline.getTitle();
         HighlightMaskPlan masks = maskDetector.detect(selected, work,
                 new HashSet<>(Arrays.asList(content.getCreator(), job.getGamePlayerName())));

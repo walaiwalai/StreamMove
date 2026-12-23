@@ -83,6 +83,8 @@ Driver 交付整场录像和 B 站投稿共用同一账号。优先使用主播�
 
 Task 直接将 `P01.mp4`、`P02.mp4` 和弹幕写入 `download/<主播名>/<录制时间>/`。下载中的文件带 `.part` 后缀，重启后可续传。场次的 `fileStatus.json` 保存任务、插件和各平台的进度。全部素材校验通过后才开始本地处理，重复交付会复用已有进度。升级前请先让旧版 Task 完成在途任务。
 
+精剪标题最多改写一次。优先选用有吸引力且事实可靠的标题，改写没有改善时保留通过事实核验的普通文案。没有合格文案时，Task 使用入选片段的战果或片段类型生成标题，继续合成和投稿。模型调用失败或响应协议异常时保留进度供重试。
+
 精剪生成 `highlight.mp4` 并保存插件进度后，或初筛、精剪确认没有精彩片段并写入 `NO_HIGHLIGHT` 后，Task 立即清理下载的原片、弹幕源文件和 `.highlight-work`。保留带弹幕副本、成片和进度记录。加工异常时保留素材供重试，投稿失败时只重试未完成的平台。任务结束后，媒体按场次目录创建时间满 24 小时清理，`fileStatus.json` 从最后写入起保留 24 小时用于去重。
 
 Driver 交付弹幕及 Task 使用云端 ASR 时需要 OSS。使用 Whisper 时设置 `ASR_PROVIDER=whisper` 和 `ASR_WHISPER_URL`，可省略阿里云参数。使用阿里云时设置 `ASR_PROVIDER=aliyun`、`ASR_ALIYUN_API_KEY` 和 OSS 参数。精彩审核和选图需要 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL_NAME`。人像分割地址 `PERSON_MASK_URL` 可选。
