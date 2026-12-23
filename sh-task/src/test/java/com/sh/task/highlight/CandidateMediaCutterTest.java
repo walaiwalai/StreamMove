@@ -16,7 +16,8 @@ import java.util.*;
 import static org.junit.Assert.*;
 
 public class CandidateMediaCutterTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     @Test public void includesBothSidesOfACrossFileWindowWithSourceMappings() throws Exception {
         File first = temp.newFile("P01.mp4"), second = temp.newFile("P02.mp4");
         for (File video : Arrays.asList(first, second)) {

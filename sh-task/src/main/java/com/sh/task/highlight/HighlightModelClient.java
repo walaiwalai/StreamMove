@@ -19,9 +19,12 @@ import com.sh.task.model.HighlightEvidence.Frame;
 @Component
 public class HighlightModelClient {
     static final String GRADE_INSTRUCTIONS = "给出五个整数的grades数组[处境,变化,结果,连贯,回应]，各档须由所引编号支持。处境0不明1有开头2有挑战、压力或预期；变化0重复1普通动作2两次独立行动、目标变化或改变前文的回应3带压力或明确反差；结果0缺失1局部2代价、完成或完整回应；连贯0无关1有间隔2完整；回应0无1精确复述或直接回答。弹幕数量不加分。";
-    @Resource private LlmService llm;
-    @Value("${langchain4j.open-ai.model-name:}") private String requestedModel;
-    @Value("${langchain4j.open-ai.base-url:}") private String baseUrl;
+    @Resource
+    private LlmService llm;
+    @Value("${langchain4j.open-ai.model-name:}")
+    private String requestedModel;
+    @Value("${langchain4j.open-ai.base-url:}")
+    private String baseUrl;
 
     /** 配置与模型别名参与阶段结果身份，不把别名当作服务实际返回版本。 */
     public String settingsIdentity() { return requestedModel + "@" + baseUrl; }

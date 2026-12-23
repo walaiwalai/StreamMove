@@ -17,7 +17,8 @@ import java.util.*;
 import static org.junit.Assert.*;
 
 public class RecorderRelativeRecallTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private static final long WALL = 1796010000000L;
 
     @Test public void fullRecorderSegmentsUseValidatedRelativeTimeWithoutInventingSeiAnchors() throws Exception {

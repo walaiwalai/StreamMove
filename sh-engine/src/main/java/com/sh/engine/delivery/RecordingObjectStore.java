@@ -24,9 +24,12 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class RecordingObjectStore {
     private static final int WINDOW_MINUTES = 24 * 60;
-    @Resource private OssUploadService oss;
-    @Resource private BiliWebUploader biliWebUploader;
-    @Resource private StreamerRepoService streamerRepoService;
+    @Resource
+    private OssUploadService oss;
+    @Resource
+    private BiliWebUploader biliWebUploader;
+    @Resource
+    private StreamerRepoService streamerRepoService;
 
     /** 上传原片时共用 B 站发布许可。已上传的分 P 没有可恢复的授权，重入时跳过交付，不重复传视频。 */
     public List<Asset> uploadVideos(List<File> videos, StreamerConfig config) throws IOException, InterruptedException {

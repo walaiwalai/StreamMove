@@ -15,7 +15,8 @@ public class RecordingJobQueue {
     private static final String REQUESTS = "sm:highlights:delivery:requests";
     private static final int BACKLOG_LIMIT = 8;
 
-    @Resource private StringRedisTemplate redis;
+    @Resource
+    private StringRedisTemplate redis;
 
     /** 接收和本地处理调度启动后刷新短期心跳。 */
     public void heartbeat() {

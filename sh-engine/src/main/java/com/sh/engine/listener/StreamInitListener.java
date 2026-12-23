@@ -19,7 +19,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Component
 public class StreamInitListener implements ApplicationListener<ApplicationReadyEvent> {
-    @Resource private PublicationService publicationService;
+    @Resource
+    private PublicationService publicationService;
 
     @Override
     public void onApplicationEvent(ApplicationReadyEvent applicationReadyEvent) {

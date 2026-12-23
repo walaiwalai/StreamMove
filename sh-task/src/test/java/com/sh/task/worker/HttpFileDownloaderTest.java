@@ -8,7 +8,8 @@ import java.nio.file.Path;
 import static org.junit.Assert.*;
 
 public class HttpFileDownloaderTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
     private MockWebServer server;
     private HttpFileDownloader http;
     @Before public void setup() throws Exception { server = new MockWebServer(); server.start(); http = new HttpFileDownloader(); }

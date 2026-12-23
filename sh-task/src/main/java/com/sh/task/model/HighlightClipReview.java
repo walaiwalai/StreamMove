@@ -25,7 +25,8 @@ public final class HighlightClipReview {
     private final Decision decision;
     private final HighlightEvidence evidence;
     private final Map<String, ImageEvidence> inputIndex;
-    @Getter(AccessLevel.NONE) private final List<OutputRange> outputRanges;
+    @Getter(AccessLevel.NONE)
+    private final List<OutputRange> outputRanges;
     private final String outputStartEvidenceId;
     private final String outputEndEvidenceId;
     private final double start;

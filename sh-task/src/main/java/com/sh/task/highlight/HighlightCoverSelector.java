@@ -52,9 +52,12 @@ public class HighlightCoverSelector {
             + "第一行已由程序排好。lines填两行正文的字符串数组，按语义断行，长短均衡，不拆词、数字与单位，"
             + "拼接必须逐字等于审核正文，不能补字或改写。审核正文为";
 
-    @Resource private AppleVisionClient vision;
-    @Resource private HighlightModelClient model;
-    @Resource private FfmpegFrameExtractor frames;
+    @Resource
+    private AppleVisionClient vision;
+    @Resource
+    private HighlightModelClient model;
+    @Resource
+    private FfmpegFrameExtractor frames;
 
     /** 英雄联盟封面只展示主播和审核正文，选图失败沿用同一文案。投稿仍使用完整标题。 */
     public HighlightCover select(HighlightClipReview lead, HighlightContentContext context, String title,

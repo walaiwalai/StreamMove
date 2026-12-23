@@ -29,7 +29,8 @@ public final class DialogueReviewProtocol {
             + "outcome=highlight需要具体机锋、score>=7、至少两句原文，且setupId/payoffId都在speechEvidenceIds；未知用insufficient_evidence，普通用not_highlight。"
             + "不得把多项普通状态按时间出现就称为反转。";
 
-    @Getter private final Map<String, SpeechEvidence> speechIndex;
+    @Getter
+    private final Map<String, SpeechEvidence> speechIndex;
     private final Input input;
     private final HighlightEvidence evidence;
 

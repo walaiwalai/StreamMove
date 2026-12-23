@@ -27,7 +27,8 @@ public abstract class GameFrameDetection implements Serializable {
     private int height;
     private Integer health;
     // 只有需要识别观战状态的游戏公开读写该字段。
-    @Getter(AccessLevel.NONE) @Setter(AccessLevel.NONE)
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
     private Boolean spectating;
 
     /** 只由请求端选择固定响应类型；错误路由、缺少必需字段与空检测结果严格区分。 */

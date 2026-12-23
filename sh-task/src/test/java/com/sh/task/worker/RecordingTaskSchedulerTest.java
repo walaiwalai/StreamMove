@@ -22,7 +22,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class RecordingTaskSchedulerTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private final RecordingTaskStorage files = new RecordingTaskStorage();
     private RecordingTaskScheduler scheduler;
     private RecordingJobQueue queue;

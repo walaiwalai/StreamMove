@@ -26,7 +26,8 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 public class HighlightHeadlineWriterTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private HighlightHeadlineWriter writer;
     private LlmService llm;
     private File work;

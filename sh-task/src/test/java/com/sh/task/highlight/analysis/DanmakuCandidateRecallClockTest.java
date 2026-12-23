@@ -17,7 +17,8 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class DanmakuCandidateRecallClockTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
     private static final long WALL = 1796010000000L;
 
     @Test public void clockBreaksDivideBucketsAndDoNotInventSilentHistory() throws Exception {

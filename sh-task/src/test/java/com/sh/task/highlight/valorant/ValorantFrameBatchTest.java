@@ -17,7 +17,8 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 public class ValorantFrameBatchTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void twoConsumersProcessEveryFrameAndEachReceivesItsOwnEndMarker() throws Exception {
         HighlightTimelineScanner scanner=new HighlightTimelineScanner();

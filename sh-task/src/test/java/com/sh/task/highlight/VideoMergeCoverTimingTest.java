@@ -27,7 +27,8 @@ import static org.junit.Assert.*;
 
 /** 合成媒体回归：横竖版封面不能遮挡首击，也不能截掉片段边界、尾帧或原声。 */
 public class VideoMergeCoverTimingTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
 
     @Test public void highlightHeaderLeavesTheEntireGameAreaTransparent() throws Exception {
         BufferedImage image = titleOverlay("英雄联盟｜fixture：连续操作", 1080, 1920, 352);

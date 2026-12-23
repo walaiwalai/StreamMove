@@ -66,9 +66,12 @@ public class HighlightHeadlineWriter {
             + "reason用一句短话说明依据，不抄录引文。只返回JSON {assessments:[每条恰好一次，含titleId,grounded:boolean,engaging:boolean,hookType:上述分类,"
             + "speechAttribution:NONE_OR_UNSPECIFIED/CREATOR_OR_IDENTIFIED_PERSON,evidenceIds:[实际图片或语句编号],reason:依据],"
             + "rankedTitleIds:[通过标题编号，按吸引力排序，可以为空]}。grounded=true至少引用一个一手编号，不遗漏或混用编号。";
-    @Resource private HighlightModelClient model;
-    @Resource private FfmpegFrameExtractor frames;
-    @Resource private StreamDetectClient streamDetectClient;
+    @Resource
+    private HighlightModelClient model;
+    @Resource
+    private FfmpegFrameExtractor frames;
+    @Resource
+    private StreamDetectClient streamDetectClient;
 
     /** 有效阶段结果可在编码重试时复用；事实、主体、提示词或模型配置变化会失效。 */
     public Headline write(HighlightContentContext context, List<HighlightClipReview> selected, File work) throws IOException {

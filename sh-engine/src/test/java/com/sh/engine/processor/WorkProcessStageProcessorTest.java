@@ -35,7 +35,8 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 public class WorkProcessStageProcessorTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void ordinaryRecordingDoesNotUploadAStaleHighlight() throws Exception {
         assertDeliveredFiles(Collections.emptyList(), Collections.emptyList(),

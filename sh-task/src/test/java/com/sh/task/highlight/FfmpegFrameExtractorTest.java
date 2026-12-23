@@ -25,7 +25,8 @@ import com.sh.common.delivery.HighlightGame;
 import com.sh.task.highlight.analysis.SeiMediaClock;
 
 public class FfmpegFrameExtractorTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void coarseWindowsIncludingBothContextMarginsFitTheEvidenceReader() throws Exception {
         File video = new File(temporary.getRoot(), "P01.mp4");

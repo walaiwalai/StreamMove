@@ -31,7 +31,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class HighlightReviewerTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private HighlightReviewer reviewer;
     private LlmService llm;
     private AsrService asr;

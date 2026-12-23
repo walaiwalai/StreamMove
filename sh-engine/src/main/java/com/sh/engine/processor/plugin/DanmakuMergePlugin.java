@@ -8,7 +8,8 @@ import javax.annotation.Resource;
 /** 仅配置弹幕合成时也交付整场，Driver 始终保留干净原片。 */
 @Component
 public class DanmakuMergePlugin implements VideoProcessPlugin {
-    @Resource private DriverRecordingDelivery delivery;
+    @Resource
+    private DriverRecordingDelivery delivery;
 
     @Override
     public String getPluginName() { return ProcessPluginEnum.DAMAKU_MERGE.getType(); }

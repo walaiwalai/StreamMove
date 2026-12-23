@@ -68,7 +68,8 @@ public class UposRecordingTest {
     private final WorkUploadStageProcessor stage = new WorkUploadStageProcessor();
     private final RecordContext context = new RecordContext();
 
-    @Rule public TemporaryFolder folder = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @Before public void setup() throws Exception {
         set(store, "oss", oss);

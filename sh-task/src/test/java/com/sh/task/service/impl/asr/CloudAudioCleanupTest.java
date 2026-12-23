@@ -11,7 +11,8 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 public class CloudAudioCleanupTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     @Test public void cloudTaskCleansTemporaryAudioWithoutDriverStreamerContext() throws Exception {
         File source = new File(temp.getRoot(), "source.wav");
         MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",

@@ -45,7 +45,8 @@ import static org.mockito.Mockito.*;
 
 /** 完整应用装配测试；只替换网络基础设施，不替换业务 Bean 或数据库配置。 */
 public class TaskApplicationStartupTest {
-    @Rule public TemporaryFolder videos = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder videos = new TemporaryFolder();
 
     @Configuration
     static class TestNetworks {

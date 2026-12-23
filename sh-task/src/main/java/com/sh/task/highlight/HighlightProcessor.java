@@ -30,16 +30,26 @@ public class HighlightProcessor {
     public static final String EDITION = "edition.json";
     public static final String REVIEW_AUDIT = "review-audit.zip";
 
-    @Resource private SeiMediaClock clock;
-    @Resource private HighlightTimelineScanner timeline;
-    @Resource private CandidateRecallPlanner planner;
-    @Resource private CandidateMediaCutter cutter;
-    @Resource private HighlightReviewer reviewer;
-    @Resource private HighlightHeadlineWriter headlineWriter;
-    @Resource private HighlightReviewCheckpoint reviewFiles;
-    @Resource private HighlightAdvertisementMaskDetector maskDetector;
-    @Resource private HighlightVideoRenderer renderer;
-    @Resource private HighlightCoverSelector coverSelector;
+    @Resource
+    private SeiMediaClock clock;
+    @Resource
+    private HighlightTimelineScanner timeline;
+    @Resource
+    private CandidateRecallPlanner planner;
+    @Resource
+    private CandidateMediaCutter cutter;
+    @Resource
+    private HighlightReviewer reviewer;
+    @Resource
+    private HighlightHeadlineWriter headlineWriter;
+    @Resource
+    private HighlightReviewCheckpoint reviewFiles;
+    @Resource
+    private HighlightAdvertisementMaskDetector maskDetector;
+    @Resource
+    private HighlightVideoRenderer renderer;
+    @Resource
+    private HighlightCoverSelector coverSelector;
 
     /** 按游戏复核候选，合格素材沿原合成器生成一个原子提交的成片。 */
     public RecordingStatus process(RecordingJob job, Path directory) throws Exception {

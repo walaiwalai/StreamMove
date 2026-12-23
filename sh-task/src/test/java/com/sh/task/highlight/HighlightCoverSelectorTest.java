@@ -38,7 +38,8 @@ import static org.mockito.Mockito.*;
 public class HighlightCoverSelectorTest {
     private static final String CHOICE = "{\"gameFrame\":\"cover-frame-00003\",\"focus\":[500,450],"
             + "\"webcamFrame\":\"cover-frame-00006\",\"webcam\":[700,700,1000,1000],\"lines\":[\"孔位反了\",\"难怪装不进\"]}";
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private final HighlightCoverSelector selector = new HighlightCoverSelector();
     private final AppleVisionClient vision = new AppleVisionClient();
     private final LlmService llm = mock(LlmService.class);

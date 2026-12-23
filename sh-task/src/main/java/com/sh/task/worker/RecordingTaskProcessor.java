@@ -25,11 +25,16 @@ import java.util.concurrent.TimeUnit;
 @Component
 @Slf4j
 public class RecordingTaskProcessor {
-    @Resource private RecordingDownloader downloader;
-    @Resource private RecordingTaskStorage storage;
-    @Resource private DanmakuRenderer danmakuRenderer;
-    @Resource private HighlightProcessor highlights;
-    @Resource private PublicationService publicationService;
+    @Resource
+    private RecordingDownloader downloader;
+    @Resource
+    private RecordingTaskStorage storage;
+    @Resource
+    private DanmakuRenderer danmakuRenderer;
+    @Resource
+    private HighlightProcessor highlights;
+    @Resource
+    private PublicationService publicationService;
 
     /** 同一场次只从已收齐的进度恢复。平台可能已单独写回结果，结束时重新读取再落盘。 */
     public RecordingStatus process(RecordingJob job) throws Exception {

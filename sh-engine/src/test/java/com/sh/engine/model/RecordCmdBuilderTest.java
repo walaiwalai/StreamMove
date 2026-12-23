@@ -11,7 +11,8 @@ import java.io.IOException;
 import static org.junit.Assert.assertTrue;
 
 public class RecordCmdBuilderTest {
-    @Rule public TemporaryFolder directory = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder directory = new TemporaryFolder();
 
     @Test public void resumeCountsOnlyRecordingSegmentsOfTheCurrentFormat() throws IOException {
         StreamerConfig config = StreamerConfig.builder().recordMode("t_240").recordFormat("mp4").build();

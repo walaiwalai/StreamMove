@@ -27,10 +27,14 @@ import java.util.*;
 @Component
 @Slf4j
 public class DriverRecordingDelivery {
-    @Resource private CommonParamCache commonParamCache;
-    @Resource private RecordingObjectStore store;
-    @Resource private RecordingJobQueue queue;
-    @Value("${system.env.flag}") private String environment;
+    @Resource
+    private CommonParamCache commonParamCache;
+    @Resource
+    private RecordingObjectStore store;
+    @Resource
+    private RecordingJobQueue queue;
+    @Value("${system.env.flag}")
+    private String environment;
 
     /** 可选交付失败直接跳过本场，原片沿用普通上传流程。 */
     public boolean deliver(String path, HighlightGame game) {

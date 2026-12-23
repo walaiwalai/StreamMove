@@ -24,7 +24,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class HighlightAdvertisementMaskDetectorTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
     private HighlightAdvertisementMaskDetector detector;
     private HighlightModelClient model;
     private StreamDetectClient streamDetectClient;

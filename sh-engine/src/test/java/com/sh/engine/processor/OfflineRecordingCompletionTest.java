@@ -20,7 +20,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class OfflineRecordingCompletionTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     @Test public void workerRecoveryDoesNotRecallARecordingAlreadySkippedOffline() throws Exception {
         File directory = temp.newFolder();
         Files.write(new File(directory, "P01.mp4").toPath(), new byte[]{1});

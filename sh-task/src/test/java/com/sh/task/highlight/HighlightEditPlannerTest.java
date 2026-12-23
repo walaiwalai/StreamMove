@@ -21,7 +21,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class HighlightEditPlannerTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private HighlightEditPlanner planner;
     private HighlightModelClient model;
     private HighlightClipReview source;

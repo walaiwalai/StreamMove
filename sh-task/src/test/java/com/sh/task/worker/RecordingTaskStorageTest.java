@@ -22,7 +22,8 @@ import com.sh.task.highlight.HighlightReviewCheckpoint;
 import static org.junit.Assert.*;
 
 public class RecordingTaskStorageTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     @Test public void derivesTheSameTaskDirectoryFromTheRecordingRoot() throws Exception {
         Path recordings = temp.newFolder("recordings").toPath();
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {

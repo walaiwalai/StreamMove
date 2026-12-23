@@ -51,7 +51,8 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 public class RecordingTaskProcessorTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private RecordingTaskProcessor processor;
     private final HighlightProcessor highlights = new HighlightProcessor();
     private final PublicationService publicationService = new PublicationService();

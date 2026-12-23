@@ -16,7 +16,8 @@ import okio.Buffer;
 import static org.junit.Assert.*;
 
 public class RecordingDownloaderTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
     private MockWebServer server;
     private RecordingDownloader downloader;
     private RecordingJob.Asset asset;

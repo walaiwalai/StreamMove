@@ -22,7 +22,8 @@ import static org.junit.Assert.*;
 
 /** 单视频上传器必须在网络和投稿副作用前拒绝不满足契约的请求。 */
 public class SingleVideoPublicationTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void multipleInputsCannotBeSilentlyReducedToTheFirstFile() throws Exception {
         File directory = temporary.newFolder();

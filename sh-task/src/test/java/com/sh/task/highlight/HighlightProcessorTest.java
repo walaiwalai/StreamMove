@@ -20,11 +20,16 @@ import static org.mockito.Mockito.*;
 
 @RunWith(MockitoJUnitRunner.class)
 public class HighlightProcessorTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
-    @Mock private SeiMediaClock clock;
-    @Mock private HighlightTimelineScanner timeline;
-    @Mock private CandidateRecallPlanner planner;
-    @InjectMocks private HighlightProcessor processor;
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
+    @Mock
+    private SeiMediaClock clock;
+    @Mock
+    private HighlightTimelineScanner timeline;
+    @Mock
+    private CandidateRecallPlanner planner;
+    @InjectMocks
+    private HighlightProcessor processor;
 
     @Test public void negativeLolSamplesBypassEvenDanmakuRecallAndNeverFilterOtherGames() throws Exception {
         Path directory = temporary.getRoot().toPath();

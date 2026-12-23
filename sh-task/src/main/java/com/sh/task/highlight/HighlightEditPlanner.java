@@ -24,8 +24,10 @@ public class HighlightEditPlanner {
     private static final String PROMPT = "只审这些可选空档。仅在给出的画面能确认整段属于等待、无关移动或重复界面时才允许删除。"
             + "不能跳过交手、台词、反应、目标进度或结果，不能制造说完立刻发生的假象。无法确认就保留。"
             + "只返回JSON {removeGapIds:[允许删除的gap编号]}，不得返回时间或其它字段。";
-    @Resource private HighlightModelClient model;
-    @Resource private HighlightReviewCheckpoint checkpoint;
+    @Resource
+    private HighlightModelClient model;
+    @Resource
+    private HighlightReviewCheckpoint checkpoint;
 
     /** 先由一手证据确定外框及可能删除的空档，模型没有生成任意剪点的权限。 */
     public HighlightClipReview refine(HighlightClipReview clip, File work, HighlightContentContext context) throws IOException {

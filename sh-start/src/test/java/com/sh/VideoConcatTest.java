@@ -16,7 +16,8 @@ import static org.junit.Assert.*;
 
 /** 用相同的媒体样本验证录制端和加工端共用的分片拼接。 */
 public class VideoConcatTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     /** 相同和不同来源的分片均按原路径合并，分别复制和重编码音频。 */
     @Test(timeout = 30000)

@@ -23,10 +23,14 @@ import java.util.concurrent.*;
 public class RecordingTaskScheduler {
     private static final int WORKER_COUNT = 2;
     private static final int POLL_SECONDS = 10;
-    @Resource private RecordingJobQueue queue;
-    @Resource private RecordingTaskProcessor processor;
-    @Resource private RecordingTaskStorage storage;
-    @Resource private WeComBotNotifier messages;
+    @Resource
+    private RecordingJobQueue queue;
+    @Resource
+    private RecordingTaskProcessor processor;
+    @Resource
+    private RecordingTaskStorage storage;
+    @Resource
+    private WeComBotNotifier messages;
     private final ExecutorService tasks = new ThreadPoolExecutor(WORKER_COUNT, WORKER_COUNT, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(WORKER_COUNT), new ThreadFactoryBuilder().setNameFormat("recording-task-%d").build(),
             new ThreadPoolExecutor.AbortPolicy());

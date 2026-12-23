@@ -9,7 +9,8 @@ import java.io.File;
 
 public class VideoSizeDetectCmdTest {
 
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
     public void detectsSizeFromLiteralPathContainingSpacesAndShellCharacters() throws Exception {

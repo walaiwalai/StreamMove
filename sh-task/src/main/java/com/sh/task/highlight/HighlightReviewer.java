@@ -87,12 +87,18 @@ public class HighlightReviewer {
                 + "observedSelfKills为0时，禁止选择CHAIN_KILLS和TURN_AND_KILL。actor为unknown的战报不证明本人击杀。"
                 + "独立检查这组画面是否有对白与结果的反差，也可以保留确实可见的走位或技能规避。"
                 + "combo_notice不自动归属本人；确认同一主体连杀时才返回comboEvidenceId:横幅附近图片编号，否则省略该字段。";
-    @Resource private FfmpegFrameExtractor frameExtractor;
-    @Resource private StreamDetectClient streamDetectClient;
-    @Resource private HighlightModelClient model;
-    @Resource private HighlightReviewCheckpoint checkpoint;
-    @Resource private AsrService asr;
-    @Resource private HighlightEditPlanner editPlanner;
+    @Resource
+    private FfmpegFrameExtractor frameExtractor;
+    @Resource
+    private StreamDetectClient streamDetectClient;
+    @Resource
+    private HighlightModelClient model;
+    @Resource
+    private HighlightReviewCheckpoint checkpoint;
+    @Resource
+    private AsrService asr;
+    @Resource
+    private HighlightEditPlanner editPlanner;
 
     /** 审完单个候选的全部动作；最终数量与时长只在整批比较之后限制。 */
     public List<HighlightClipReview> review(InputMapping mapping, File work, GameHighlightRules rules, HighlightContentContext context) throws Exception {

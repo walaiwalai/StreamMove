@@ -7,7 +7,8 @@ import javax.annotation.Resource;
 
 /** 游戏插件只交付整场原片。 */
 public abstract class AbstractHighlightCutPlugin implements VideoProcessPlugin {
-    @Resource private DriverRecordingDelivery delivery;
+    @Resource
+    private DriverRecordingDelivery delivery;
 
     @Override
     public final boolean process(String recordPath) {

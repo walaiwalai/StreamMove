@@ -15,7 +15,8 @@ import java.util.Collections;
 import static org.junit.Assert.*;
 
 public class RecordingMetadataTest {
-    @Rule public TemporaryFolder videos = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder videos = new TemporaryFolder();
 
     @Test public void webPlatformsShareTextAndTagsButOnlyDouyinUsesLocation() throws Exception {
         String path = videos.newFolder("2026-12-07-19-30-00").getAbsolutePath();

@@ -35,7 +35,8 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 public class HighlightTimelineScannerTest {
-    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
     private final StreamDetectClient streamDetectClient = mock(StreamDetectClient.class);
     private final FfmpegFrameExtractor extractor = spy(new FfmpegFrameExtractor());
     private final AtomicIntegerArray attempts = new AtomicIntegerArray(4);

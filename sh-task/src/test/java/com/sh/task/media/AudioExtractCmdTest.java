@@ -12,7 +12,8 @@ import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class AudioExtractCmdTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
 
     @Test public void audioExtractionPreservesLiteralFileNames() throws Exception {
         File source = new File(temp.getRoot(), "source $HOME.wav");

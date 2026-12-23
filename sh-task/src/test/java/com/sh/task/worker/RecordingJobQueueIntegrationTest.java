@@ -52,7 +52,8 @@ public class RecordingJobQueueIntegrationTest extends LocalRedisTest {
     private RecordingJobQueue queue;
     private final RecordingTaskStorage files = new RecordingTaskStorage();
     private RecordingDownloader downloader = mock(RecordingDownloader.class);
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
 
     @Before public void connect() throws Exception {
         lettuce = new LettuceConnectionFactory("127.0.0.1", port);

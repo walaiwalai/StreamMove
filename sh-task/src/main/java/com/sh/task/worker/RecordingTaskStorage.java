@@ -27,7 +27,8 @@ public class RecordingTaskStorage {
     private static final String COVER_FILE = FilenameUtils.getBaseName(RecordingFiles.HL_VIDEO) + "#1.jpg";
     static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(1);
     private static final String PENDING_STATE = "\\.state-[0-9]+\\.pending";
-    @Value("${sh.video-save.path}") private Path root;
+    @Value("${sh.video-save.path}")
+    private Path root;
 
     /** 只允许录像根目录下的主播名和录制时间两层路径。 */
     Path directory(RecordingJob job) throws IOException {

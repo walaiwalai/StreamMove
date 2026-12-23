@@ -27,7 +27,8 @@ import java.util.*;
 import static org.mockito.Mockito.*;
 
 public class DriverUploadTrafficTest {
-    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
 
     private final WorkUploadStageProcessor processor = new WorkUploadStageProcessor();
     private final StatusManager status = new StatusManager();
