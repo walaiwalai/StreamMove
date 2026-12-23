@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import okhttp3.HttpUrl;
 import okhttp3.Request;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import javax.annotation.Resource;
 import java.io.IOException;
 import java.nio.file.*;
@@ -76,13 +77,19 @@ public class RecordingDownloader {
                 if (Thread.currentThread().isInterrupted() || error instanceof FileSystemException
                         || error instanceof FileNotFoundException) { throw error; }
                 DiskSpaceGuard.writing(pending.getParent());
-                log.warn("Recording download interrupted, file: {}, host: {}, attempt: {}, bytes: {}, errorType: {}",
+                log.warn("Recording download interrupted, taskId: {}, streamer: {}, file: {}, host: {}, attempt: {}, bytes: {}, errorType: {}",
+                        MDC.get(HttpFileDownloader.TASK_ID), MDC.get(HttpFileDownloader.STREAMER),
                         pending.getFileName(), request.url().host(), attempt, Files.exists(pending) ? Files.size(pending) : 0,
                         error.getClass().getName());
                 interrupted = error;
                 continue;
             }
             if (complete && valid(asset, pending)) { return true; }
+            if (complete) {
+                log.warn("Recording input verification failed, taskId: {}, streamer: {}, file: {}, host: {}, attempt: {}",
+                        MDC.get(HttpFileDownloader.TASK_ID), MDC.get(HttpFileDownloader.STREAMER),
+                        asset.getFilename(), request.url().host(), attempt);
+            }
             if (first == original || (complete && request == original)) { return false; }
         }
         if (interrupted != null) { throw interrupted; }

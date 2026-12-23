@@ -12,6 +12,7 @@ import com.sh.task.model.HighlightEvidence.InputMapping;
 import com.sh.task.model.RecordingTaskState.Outcome;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
@@ -19,9 +20,11 @@ import java.io.File;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /** 只处理已落盘的精彩剪辑素材。成片和审片记录写入后，由整场任务保存插件进度。 */
 @Component
+@Slf4j
 public class HighlightProcessor {
     public static final String EDITION = "edition.json";
     public static final String REVIEW_AUDIT = "review-audit.zip";
@@ -49,15 +52,24 @@ public class HighlightProcessor {
             videos.add(new File(work, "inputs/" + video.getFilename()));
         }
         HighlightProcessContext context = new HighlightProcessContext(directory.toString(), videos, work);
+        long started = System.nanoTime();
+        log.info("Highlight scan started, taskId: {}, streamer: {}, game: {}, parts: {}",
+                job.getJobId(), job.getStreamerName(), job.getGame(), videos.size());
         List<SeiMediaClock.Source> sources = clock.read(videos);
         List<HighlightEvidence.Frame> frames = timeline.scan(context, job.getGame(), sources);
         List<CandidateRecallPlanner.Window> windows = planner.recall(context, sources, frames, job.getGame(), job.getGamePlayerName());
+        log.info("Highlight scan finished, taskId: {}, streamer: {}, candidates: {}, executionMillis: {}",
+                job.getJobId(), job.getStreamerName(), windows.size(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         if (windows.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
+        started = System.nanoTime();
+        log.info("Highlight review started, taskId: {}, streamer: {}", job.getJobId(), job.getStreamerName());
         HighlightContentContext content = new HighlightContentContext(job.getGame(), job.publicCreator());
         for (InputMapping mapping : cutter.cut(work.toPath(), sources, windows, job.getJobId())) {
             reviewed.addAll(reviewer.review(mapping, work, rules, content));
         }
         List<HighlightClipReview> ranked = reviewer.select(reviewed, work, job.getReviewPolicy(), content);
+        log.info("Highlight review finished, taskId: {}, streamer: {}, selected: {}, executionMillis: {}",
+                job.getJobId(), job.getStreamerName(), ranked.size(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         return render(job, directory, ranked, content);
     }
 
@@ -70,8 +82,13 @@ public class HighlightProcessor {
         for (HighlightClipReview clip : ranked) { selected.addAll(clip.getOutputIntervals()); }
         if (selected.isEmpty()) { return Outcome.NO_HIGHLIGHT; }
         DiskSpaceGuard.writing(directory);
+        long started = System.nanoTime();
+        log.info("Highlight production started, taskId: {}, streamer: {}, clips: {}",
+                job.getJobId(), job.getStreamerName(), ranked.size());
         HighlightHeadlineWriter.Headline headline = headlineWriter.write(content, ranked, work);
         if (headline.getOrigin() == HighlightHeadlineWriter.Origin.DRAFT_REJECTED) {
+            log.info("Highlight production finished, taskId: {}, streamer: {}, outcome: {}, executionMillis: {}",
+                    job.getJobId(), job.getStreamerName(), Outcome.HEADLINE_REJECTED, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
             return Outcome.HEADLINE_REJECTED;
         }
         if (headline.getOrigin() != HighlightHeadlineWriter.Origin.GENERATED) {
@@ -97,6 +114,8 @@ public class HighlightProcessor {
         reviewFiles.archiveAudits(work, metadata.resolve(REVIEW_AUDIT).toFile());
         Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
         FileStoreUtil.forceDirectory(directory);
+        log.info("Highlight production finished, taskId: {}, streamer: {}, bytes: {}, executionMillis: {}",
+                job.getJobId(), job.getStreamerName(), target.length(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         return Outcome.DELIVERED;
     }
 

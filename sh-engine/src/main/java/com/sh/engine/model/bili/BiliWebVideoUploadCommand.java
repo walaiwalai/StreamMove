@@ -206,8 +206,8 @@ public class BiliWebVideoUploadCommand {
                     Thread.sleep(CHUNK_RETRY_DELAY);
                 }
                 OkHttpClientUtil.executeWithoutRedirects(request);
-                log.info("chunk upload success, file: {}, progress: {}/{}, time cost: {}s.", path, chunkShowNo, totalChunks,
-                        (System.currentTimeMillis() - startTime) / 1000);
+                log.info("chunk upload success, file: {}, progress: {}/{}, time cost: {}ms.", path, chunkShowNo, totalChunks,
+                        (System.currentTimeMillis() - startTime));
                 return true;
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();

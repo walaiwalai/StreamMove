@@ -91,7 +91,8 @@ public class RecordingTaskScheduler {
             if (task != null) { storage.save(task); }
             queue.remove(id);
             if (task != null) {
-                log.info("Compute task finished, type: RECORDING_DOWNLOAD, taskId: {}, executionMillis: {}, outcome: {}", id,
+                log.info("Compute task finished, type: RECORDING_DOWNLOAD, taskId: {}, streamer: {}, executionMillis: {}, outcome: {}",
+                        id, task.getStreamerName(),
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), task.getOutcome() == null ? "READY" : task.getOutcome());
             }
         } catch (Exception error) {
@@ -123,7 +124,8 @@ public class RecordingTaskScheduler {
             task.validate(id);
             task = processor.process(task);
             storage.save(task);
-            log.info("Compute task finished, type: RECORDING, taskId: {}, executionMillis: {}, outcome: {}", id,
+            log.info("Compute task finished, type: RECORDING, taskId: {}, streamer: {}, executionMillis: {}, outcome: {}",
+                    id, task.getStreamerName(),
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), task.getOutcome());
             try {
                 messages.sendText("整场录像任务 " + id + ": " + task.getOutcome());

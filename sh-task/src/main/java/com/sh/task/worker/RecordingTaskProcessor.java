@@ -15,6 +15,7 @@ import com.sh.common.utils.*;
 import com.sh.common.constant.RecordingFiles;
 import com.sh.task.highlight.HighlightVideoRenderer;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 import javax.annotation.Resource;
 import java.io.*;
@@ -90,9 +91,13 @@ public class RecordingTaskProcessor {
             return task.finish(RecordingTaskState.Outcome.INPUT_LOST, "Accepted local input was lost");
         }
         if (needsMerge) {
+            long started = System.nanoTime();
+            log.info("Danmaku rendering started, taskId: {}, streamer: {}", job.getJobId(), job.getStreamerName());
             danmakuRenderer.render(job, directory);
             status.finishPlugin(merge);
             status.writeSelfToFile(directory.toString());
+            log.info("Danmaku rendering finished, taskId: {}, streamer: {}, executionMillis: {}",
+                    job.getJobId(), job.getStreamerName(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         }
         if (job.getGame() == null) {
             return task.finish(RecordingTaskState.Outcome.DELIVERED, "Local danmaku recording completed");
@@ -128,9 +133,13 @@ public class RecordingTaskProcessor {
         job.validate();
         RecordingTaskState task = RecordingTaskState.pending(job);
         Path record, directory, descriptor;
-        try {
+        try (MDC.MDCCloseable id = MDC.putCloseable(HttpFileDownloader.TASK_ID, job.getJobId());
+             MDC.MDCCloseable streamer = MDC.putCloseable(HttpFileDownloader.STREAMER, job.getStreamerName())) {
             record = storage.directory(task);
             directory = Files.exists(record) ? record : storage.staging(task);
+            log.info("Recording intake started, taskId: {}, streamer: {}, recordedAt: {}, game: {}, parts: {}, platforms: {}",
+                    job.getJobId(), job.getStreamerName(), job.getRecordedAt(), job.getGame(), job.getVideos().size(),
+                    job.getPublication().getPlatforms());
             descriptor = storage.checkedDescriptor(directory, task);
             if (!Files.isRegularFile(descriptor)) {
                 if (directory.equals(record) || Files.exists(directory.resolve("fileStatus.json"))) {
@@ -205,7 +214,12 @@ public class RecordingTaskProcessor {
                     || Files.isSymbolicLink(inputs.resolve(asset.getFilename() + ".part"))) {
                 throw new IOException("Refusing linked recording download: " + target);
             }
-            if (!downloader.download(asset, target)) { return false; }
+            long started = System.nanoTime();
+            boolean ready = downloader.download(asset, target);
+            log.info("Recording input checked, taskId: {}, streamer: {}, file: {}, expectedBytes: {}, ready: {}, executionMillis: {}",
+                    job.getJobId(), job.getStreamerName(), asset.getFilename(), asset.getBytes(), ready,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            if (!ready) { return false; }
             storage.staging(task);
         }
         storage.checkedDescriptor(directory, task);
@@ -222,7 +236,13 @@ public class RecordingTaskProcessor {
             if (status(directory).isFinishPost(platform)) { continue; }
             UploadRequest request = new UploadRequest(directory.toString(), Collections.singletonList(output),
                     PublicationMetadata.forPlatform(platform, title, plan.getDescription(), plan.getTags(), plan.getLocation()), plan.getRenameSuffix(), job.getStreamerName());
-            if (publicationService.publish(platform, request) != PublicationService.PublicationResult.SUCCESS) { completed = false; }
+            long started = System.nanoTime();
+            log.info("Highlight publication started, taskId: {}, streamer: {}, platform: {}",
+                    job.getJobId(), job.getStreamerName(), platform);
+            PublicationService.PublicationResult result = publicationService.publish(platform, request);
+            log.info("Highlight publication finished, taskId: {}, streamer: {}, platform: {}, result: {}, executionMillis: {}",
+                    job.getJobId(), job.getStreamerName(), platform, result, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            if (result != PublicationService.PublicationResult.SUCCESS) { completed = false; }
         }
         if (!completed) { throw new StreamMoveException(ErrorCode.POST_WORK_ERROR, "Highlight publication incomplete"); }
     }

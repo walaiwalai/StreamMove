@@ -29,6 +29,11 @@ import com.sh.task.highlight.HighlightVideoRenderer;
 import com.sh.common.uploader.UploadRequest;
 import com.sh.common.uploader.Uploader;
 import com.sh.common.uploader.PublicationService;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.apache.commons.io.FileUtils;
 import org.mockito.ArgumentCaptor;
 import org.junit.*;
@@ -394,9 +399,39 @@ public class RecordingTaskProcessorTest {
     }
 
     @Test public void failedDownloadDoesNotDeleteOrFinishPlugin() throws Exception {
-        doThrow(new IOException("download interrupted")).when(downloader).download(any(), any());
+        doAnswer(call -> {
+            assertEquals(job.getJobId(), MDC.get(HttpFileDownloader.TASK_ID));
+            assertEquals(job.getStreamerName(), MDC.get(HttpFileDownloader.STREAMER));
+            throw new IOException("download interrupted");
+        }).when(downloader).download(any(), any());
         try { processor.prepare(job); fail("download failure swallowed"); } catch (IOException expected) { }
+        assertNull(MDC.get(HttpFileDownloader.TASK_ID));
+        assertNull(MDC.get(HttpFileDownloader.STREAMER));
         assertFalse(Files.exists(descriptor()));
+    }
+
+    @Test public void intakeLogsOnlyVerifiedInputsWithoutCredentials() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(RecordingTaskProcessor.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            assertNull(processor.prepare(job).getOutcome());
+            assertNull(MDC.get(HttpFileDownloader.TASK_ID));
+            assertNull(MDC.get(HttpFileDownloader.STREAMER));
+            List<String> messages = new ArrayList<>();
+            for (ILoggingEvent event : logs.list) {
+                String message = event.getFormattedMessage();
+                assertFalse(message.contains("temp-token"));
+                assertFalse(message.contains("https://"));
+                if (message.contains(job.getJobId()) && message.contains(job.getStreamerName())) { messages.add(message); }
+            }
+            assertTrue(messages.stream().anyMatch(line -> line.contains("Recording intake started") && line.contains("LOL")));
+            assertTrue(messages.stream().anyMatch(line -> line.contains("P01.mp4") && line.contains("ready: true")));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
     }
 
     @Test public void temporaryHeadlineFailureRetainsAcceptedInputs() throws Exception {
@@ -526,7 +561,19 @@ public class RecordingTaskProcessorTest {
         when(headlineWriter.write(any(), anyList(), any())).thenReturn(
                 new HighlightHeadlineWriter.Headline(null, HighlightHeadlineWriter.Origin.DRAFT_REJECTED, "fixture", "signature"));
         processor.prepare(job);
-        assertEquals(RecordingTaskState.Outcome.HEADLINE_REJECTED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+        Logger logger = (Logger) LoggerFactory.getLogger(HighlightProcessor.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            assertEquals(RecordingTaskState.Outcome.HEADLINE_REJECTED, processor.process(RecordingTaskState.pending(job)).getOutcome());
+            assertTrue(logs.list.stream().map(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(line -> line.contains("Highlight production finished") && line.contains("HEADLINE_REJECTED")
+                            && line.contains(job.getJobId()) && line.contains("executionMillis")));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
         assertFalse(Files.exists(directory().resolve("highlight.mp4")));
         verifyZeroInteractions(merger);
     }
