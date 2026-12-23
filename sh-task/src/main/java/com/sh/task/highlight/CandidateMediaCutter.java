@@ -1,22 +1,19 @@
 package com.sh.task.highlight;
 
 import com.sh.task.highlight.analysis.SeiMediaClock;
-import com.sh.common.media.MediaCmd;
+import com.sh.common.media.VideoConcatCmd;
+import com.sh.task.media.VideoCutCmd;
 import com.sh.task.model.HighlightEvidence.*;
 import com.sh.common.utils.FileStoreUtil;
 import com.sh.common.utils.DiskSpaceGuard;
 import org.springframework.stereotype.Component;
-import java.util.stream.Collectors;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 /** 准确截取并保留原分辨率音频；每个跨文件切片都有明确时间映射。 */
 @Component
 public class CandidateMediaCutter {
-    private static final long CUT_TIMEOUT_SECONDS = TimeUnit.HOURS.toSeconds(1);
-
     /** 分 P 准确截取，生成本地审片输入。未完成的文件不参与恢复。 */
     public List<InputMapping> cut(Path directory, List<SeiMediaClock.Source> sources,
                                   List<CandidateRecallPlanner.Window> windows, String jobId)
@@ -68,10 +65,7 @@ public class CandidateMediaCutter {
             if (end <= start) { continue; }
             File piece = directory.resolve(id + "-part-" + index + ".mp4").toFile();
             DiskSpaceGuard.writing(directory);
-            MediaCmd.command(CUT_TIMEOUT_SECONDS, "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", Double.toString(start),
-                    "-i", source.getAbsolutePath(), "-t", Double.toString(end - start), "-map", "0:v:0", "-map", "0:a:0",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", "2", "-c:a", "aac", "-b:a", "192k",
-                    "-avoid_negative_ts", "make_zero", piece.getAbsolutePath());
+            VideoCutCmd.cut(source, start, end, piece);
             pieces.add(piece);
         }
         return pieces;
@@ -84,8 +78,7 @@ public class CandidateMediaCutter {
             Files.move(pieces.get(0).toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
             return;
         }
-        List<String> paths = pieces.stream().map(File::getAbsolutePath).collect(Collectors.toList());
-        if (!MediaCmd.concat(paths, target, "copy")) {
+        if (!VideoConcatCmd.concat(pieces, target)) {
             throw new IOException("Cannot concatenate candidate slices: " + target);
         }
     }

@@ -1,6 +1,5 @@
 package com.sh.task.highlight;
 
-import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
 import com.sh.common.delivery.HighlightGame;
@@ -9,6 +8,7 @@ import com.sh.common.exception.StreamMoveException;
 import com.sh.common.utils.PictureFileUtil;
 import com.sh.common.media.MediaCmd;
 import com.sh.common.media.VideoSizeDetectCmd;
+import com.sh.task.media.VideoProbeCmd;
 import com.sh.task.model.VideoInterval;
 import com.sh.task.model.HighlightMask;
 import com.sh.task.model.HighlightMaskPlan;
@@ -47,14 +47,9 @@ public class HighlightVideoRenderer {
                 .mapToDouble(interval -> interval.getSecondToVideoEnd() - interval.getSecondFromVideoStart()).sum();
     }
 
-    /** ffprobe 只读取调用方声明的字段。 */
-    private static JSONObject probe(File video, String fields) throws IOException, InterruptedException {
-        return JSON.parseObject(MediaCmd.command("ffprobe", "-v", "error", "-show_entries", fields, "-of", "json", video.getAbsolutePath()));
-    }
-
     /** 校验音视频轨、时长与完整解码，返回实测时长，避免粗剪再次探测同一文件。 */
     public static double validateClip(File clip, double expected) throws IOException, InterruptedException {
-        JSONObject metadata = probe(clip, "format=duration:stream=codec_type,width,height,duration");
+        JSONObject metadata = VideoProbeCmd.clipMetadata(clip);
         double actual = metadata.getJSONObject("format").getDoubleValue("duration");
         boolean video = false, audio = false;
         for (Object value : metadata.getJSONArray("streams")) {
@@ -73,7 +68,7 @@ public class HighlightVideoRenderer {
                 || !Double.isFinite(expected) || Math.abs(actual - expected) > DURATION_TOLERANCE_SECONDS) {
             throw new IOException("Unexpected materialized clip duration");
         }
-        MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", clip.toString(), "-f", "null", "-");
+        VideoProbeCmd.verifyDecoding(clip);
         return actual;
     }
 
@@ -91,7 +86,7 @@ public class HighlightVideoRenderer {
 
     /** 只读本程序明确交付的标题，旧成片可能继承源片标题，不能拿它替换原封面文案。 */
     public static String title(File clip) throws IOException, InterruptedException {
-        JSONObject metadata = probe(clip, "format_tags=title,comment");
+        JSONObject metadata = VideoProbeCmd.titleMetadata(clip);
         JSONObject format = metadata.getJSONObject("format");
         JSONObject tags = format == null ? null : format.getJSONObject("tags");
         if (tags == null || !TITLE_FORMAT.equals(tags.getString("comment"))) { return ""; }
@@ -269,10 +264,8 @@ public class HighlightVideoRenderer {
     private boolean executeHighlightMerge(List<String> command,
                                           File thumbnailFile,
                                           File tmpSaveDir) {
-        MediaCmd processCmd = new MediaCmd(command);
         try {
-            processCmd.execute(MediaCmd.MERGE_TIMEOUT_SECONDS);
-            return processCmd.isNormalExit();
+            return MediaCmd.run(MediaCmd.MERGE_TIMEOUT_SECONDS, command);
         } finally {
             FileUtils.deleteQuietly(thumbnailFile);
             String[] remainingFiles = tmpSaveDir.list();

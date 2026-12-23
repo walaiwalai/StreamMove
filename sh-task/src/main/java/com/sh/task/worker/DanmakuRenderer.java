@@ -4,7 +4,7 @@ import com.sh.common.delivery.RecordingJob;
 import com.sh.common.model.storage.RecordingProgress.VideoMetaInfo;
 import com.sh.common.utils.DiskSpaceGuard;
 import com.sh.common.constant.RecordingFiles;
-import com.sh.common.media.MediaCmd;
+import com.sh.task.media.DanmakuRenderCmd;
 import com.sh.task.danmaku.AssWriter;
 import com.sh.common.danmaku.DanmakuEntry;
 import org.springframework.stereotype.Component;
@@ -12,13 +12,11 @@ import org.springframework.stereotype.Component;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 /** Mac 逐 P 生成带弹幕的独立副本，原片留给精彩识别。 */
 @Component
 public class DanmakuRenderer {
     static final String OUTPUT = "danmaku";
-    private static final long TIMEOUT_SECONDS = TimeUnit.HOURS.toSeconds(10);
 
     /** 使用 Driver 探测的分 P 起止时间，避免用 Mac 时区推算。 */
     public void render(RecordingJob job, Path directory) throws IOException, InterruptedException {
@@ -33,12 +31,7 @@ public class DanmakuRenderer {
             Path subtitles = work.resolve(name + ".ass");
             write(rows, job.getDanmakuTracks().get(name), subtitles);
             Path pending = work.resolve("merged-" + name);
-            // FFmpeg 先解析滤镜图，再解析 ASS 选项。主播名中的引号和冒号必须分别转义。
-            String path = subtitles.toAbsolutePath().toString().replace("\\", "\\\\")
-                    .replace(":", "\\:").replace("'", "\\'\\''");
-            MediaCmd.command(TIMEOUT_SECONDS, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i",
-                    directory.resolve(name).toString(), "-vf", "ass='" + path + "'",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-c:a", "copy", pending.toString());
+            DanmakuRenderCmd.render(directory.resolve(name), subtitles, pending);
             Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE);
         }
     }

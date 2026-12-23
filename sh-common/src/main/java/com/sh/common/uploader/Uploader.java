@@ -3,7 +3,7 @@ package com.sh.common.uploader;
 import com.microsoft.playwright.Page;
 import com.sh.common.constant.UploadPlatform;
 import com.sh.common.model.storage.RecordingProgress;
-import com.sh.common.media.MediaCmd;
+import com.sh.common.media.VideoCoverCmd;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -18,8 +18,6 @@ import cn.hutool.core.io.FileUtil;
  * @Date 2024 09 28 22 26
  **/
 public abstract class Uploader {
-    private static final String COVER_SCALE = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-
     @Value("${sh.account-save.path}")
     private String accountSavePath;
 
@@ -47,13 +45,7 @@ public abstract class Uploader {
         File directory = new File(recordPath, getType() + "-cover");
         Files.createDirectories(directory.toPath());
         File cover = new File(directory, FileUtil.getPrefix(video) + "#1.jpg");
-        Files.deleteIfExists(cover.toPath());
-        MediaCmd.command("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", video.getAbsolutePath(),
-                "-vf", COVER_SCALE + ",format=yuv420p", "-frames:v", "1", "-q:v", "5",
-                "-update", "1", cover.getAbsolutePath());
-        if (!cover.isFile() || cover.length() == 0) {
-            throw new IOException("Cannot extract publication cover, video: " + video);
-        }
+        VideoCoverCmd.extract(video, cover);
         return cover;
     }
 

@@ -4,7 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sh.common.exception.ErrorCode;
 import com.sh.common.exception.StreamMoveException;
-import com.sh.common.media.MediaCmd;
+import com.sh.task.media.VideoProbeCmd;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -129,10 +129,7 @@ public class SeiMediaClock {
 
     private Source read(File video) {
         try {
-            JSONObject meta = JSON.parseObject(MediaCmd.command(
-                    "ffprobe", "-v", "error", "-show_entries",
-                    "format=duration,start_time:stream=codec_type,codec_name,nal_length_size", "-of", "json",
-                    video.getAbsolutePath()));
+            JSONObject meta = VideoProbeCmd.clockMetadata(video);
             JSONObject format = meta.getJSONObject("format");
             double duration = format.getDoubleValue("duration");
             double origin = format.getDoubleValue("start_time");
@@ -164,17 +161,15 @@ public class SeiMediaClock {
     /** 包索引读取与媒体文件资源在此统一关闭，主流程只聚合时钟。 */
     private List<Anchor> readAnchors(File video, int lengthSize) throws IOException, InterruptedException {
         List<Anchor> anchors = new ArrayList<>();
-            String packetIndex = MediaCmd.command(
-                    "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets", "-show_entries",
-                    "packet=pts_time,pos,size,flags", "-of", "compact=p=0:nk=0", video.getAbsolutePath());
-            try (BufferedReader reader = new BufferedReader(new StringReader(packetIndex));
-                 RandomAccessFile media = new RandomAccessFile(video, "r")) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    Anchor anchor = packetAnchor(line, media, lengthSize);
-                    if (anchor != null) { anchors.add(anchor); }
-                }
+        String packetIndex = VideoProbeCmd.packetIndex(video);
+        try (BufferedReader reader = new BufferedReader(new StringReader(packetIndex));
+             RandomAccessFile media = new RandomAccessFile(video, "r")) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                Anchor anchor = packetAnchor(line, media, lengthSize);
+                if (anchor != null) { anchors.add(anchor); }
             }
+        }
         return anchors;
     }
 

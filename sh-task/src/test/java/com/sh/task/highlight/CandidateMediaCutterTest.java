@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Files;
 import com.sh.task.highlight.analysis.SeiMediaClock;
 import com.sh.common.media.MediaCmd;
+import com.sh.common.media.VideoConcatCmd;
 import com.sh.task.model.HighlightEvidence.InputMapping;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
@@ -62,8 +63,7 @@ public class CandidateMediaCutterTest {
         File first = temp.newFile("P01.mp4");
         Files.write(first.toPath(), new byte[]{1});
         File output = new File(temp.getRoot(), "output.mp4");
-        assertFalse(MediaCmd.concat(
-                Arrays.asList(first.getAbsolutePath(), new File(temp.getRoot(), "missing.mp4").getAbsolutePath()), output, "copy"));
+        assertFalse(VideoConcatCmd.concat(Arrays.asList(first, new File(temp.getRoot(), "missing.mp4")), output));
         assertFalse(output.exists());
     }
 }

@@ -1,17 +1,11 @@
 package com.sh.common.media;
 
-import cn.hutool.core.io.file.FileNameUtil;
-import com.google.common.collect.Lists;
-import com.sh.common.exception.ErrorCode;
-import org.apache.commons.collections4.CollectionUtils;
 import com.sh.common.exception.StreamMoveException;
 import org.apache.commons.exec.PumpStreamHandler;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
 
@@ -26,7 +20,7 @@ public final class MediaCmd extends AbstractCmd {
     private final StringBuilder errors = new StringBuilder();
 
     /** 文本命令使用 AbstractCmd 的逐行处理，保留受限的探测结果和错误摘要。 */
-    public MediaCmd(List<String> arguments) {
+    private MediaCmd(List<String> arguments) {
         super(arguments, null);
     }
 
@@ -47,25 +41,10 @@ public final class MediaCmd extends AbstractCmd {
         }
     }
 
-    /** 同一拼接流程按来源选择音频复制或编码，媒体路径按 ffconcat 语法转义。 */
-    public static boolean concat(List<String> sources, File target, String audioCodec) {
-        if (CollectionUtils.isEmpty(sources)) { return false; }
-        File list = new File(target.getParent(), FileNameUtil.getPrefix(target) + "-merge.txt");
-        List<String> lines = Lists.newArrayList();
-        for (String path : sources) {
-            File source = new File(path);
-            if (!source.isFile() || source.length() == 0) { return false; }
-            lines.add("file '" + source.getAbsolutePath().replace("'", "'\\''") + "'");
-        }
-        try {
-            Files.write(list.toPath(), lines, StandardCharsets.UTF_8);
-        } catch (IOException error) {
-            throw new StreamMoveException(ErrorCode.CMD_EXECUTE_ERROR, "Cannot write media list: " + list, error);
-        }
-        MediaCmd cmd = new MediaCmd(Arrays.asList("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
-                "-f", "concat", "-safe", "0", "-i", list.getAbsolutePath(),
-                "-c:v", "copy", "-c:a", audioCodec, target.getAbsolutePath()));
-        cmd.execute(MERGE_TIMEOUT_SECONDS);
+    /** 执行无需读取输出的命令，超时返回 false，启动或退出失败沿用原命令异常。 */
+    public static boolean run(long timeoutSeconds, List<String> arguments) {
+        MediaCmd cmd = new MediaCmd(arguments);
+        cmd.execute(timeoutSeconds);
         return cmd.isNormalExit();
     }
 
